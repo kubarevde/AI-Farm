@@ -79,17 +79,20 @@ def source_copy(snapshot,fragment):
 
 def create(academy,req):
     project=string(req.get("project","AI Academy"),100)
+    with academy.transaction() as db:
+        return {"id":register(db,academy,project)}
+
+
+def register(db,academy,project):
     snapshot=source_review.snapshot(TARGET)
     base=fixture(snapshot["content"])
     key=str(uuid.uuid4())
-    with academy.transaction() as db:
-        db.execute("""INSERT INTO selfdev_jobs(id,project,title,base_sha,base,stage,created)
-             VALUES(?,?,?,?,?,'diagnosed',?)""",(key,project,SPEC,snapshot["sha256"],base,academy.clock().isoformat()))
-        event(db,academy,key,"architect","indexed","Снимок и зависимости зафиксированы для "+TARGET+".")
-        event(db,academy,key,"quality","diagnosed","В копию введён учебный дефект проверки порядка.")
-        event(db,academy,key,"architect","specified",SPEC)
-    return {"id":key}
-
+    db.execute("""INSERT INTO selfdev_jobs(id,project,title,base_sha,base,stage,created)
+         VALUES(?,?,?,?,?,'diagnosed',?)""",(key,project,SPEC,snapshot["sha256"],base,academy.clock().isoformat()))
+    event(db,academy,key,"architect","indexed","Снимок и зависимости зафиксированы для "+TARGET+".")
+    event(db,academy,key,"quality","diagnosed","В копию введён учебный дефект проверки порядка.")
+    event(db,academy,key,"architect","specified",SPEC)
+    return key
 
 def find(db,key):
     if not isinstance(key,str):
@@ -150,15 +153,22 @@ def save_candidate(db,academy,row,candidate,run,role,note):
     event(db,academy,row["id"],role,"candidate_prepared","Подготовлена изолированная замена grade.")
 
 
-def run_checks(academy,key):
+def run_checks(academy,key,*,team=None):
     with academy.transaction() as db:
         row=find(db,key)
+        owner=db.execute("SELECT id FROM teams WHERE selfdev_id=?",(key,)).fetchone()
+        if owner and (not team or team[0]!=owner[0]):
+            raise Problem("Проверка выполняется из графа команды.",409)
         verify_base(row)
         if row["stage"]!="prepared" or academy.cancel.is_set():
             raise Problem("Нужен подготовленный кандидат и разрешённые запуски.",409)
         if db.execute("SELECT 1 FROM runs WHERE status='running'").fetchone() or db.execute(
             "SELECT 1 FROM selfdev_jobs WHERE stage='checking'").fetchone():
             raise Problem("Дождитесь завершения текущей проверки или запуска.",409)
+        cancel=academy.cancel
+        if team:
+            from . import teams
+            cancel=teams.lab_start(db,academy,*team,key)
         db.execute("UPDATE selfdev_jobs SET stage='checking' WHERE id=?",(key,))
         event(db,academy,key,"security","checking","Проверка синтаксиса и лимитов, затем запуск песочницы.")
     code=json.loads(row["candidate"])["replacement"]
@@ -168,7 +178,7 @@ def run_checks(academy,key):
             raise Problem("База изменилась до запуска песочницы.",409)
         before=source_copy(stable,row["base"])
         after=source_copy(stable,code)
-        report=selfdev_lab.compare(row["base"],code,academy.cancel)
+        report=selfdev_lab.compare(row["base"],code,cancel)
         report.update(experimental_base_sha=sha(before),experimental_candidate_sha=sha(after))
     except (RuntimeError,ValueError,OSError,Problem) as exc:
         report={"accepted":False,"error":str(exc)}
@@ -177,11 +187,13 @@ def run_checks(academy,key):
                   ast_nodes_before=len(list(ast.walk(ast.parse(row["base"])))),
                   ast_nodes_after=len(list(ast.walk(ast.parse(code)))))
     with academy.transaction() as db:
-        if academy.cancel.is_set():
+        if cancel.is_set():
             report.update(accepted=False,error="Проверка остановлена.")
         db.execute("UPDATE selfdev_jobs SET stage=?,report=? WHERE id=?",
                    ("verified" if report["accepted"] else "failed",json.dumps(report,ensure_ascii=False),key))
         event(db,academy,key,"examiner","checked","Эталон пройден." if report["accepted"] else "Кандидат отклонён проверкой.")
+        if team:
+            teams.lab_outcome(db,academy,team[0],report)
     return {"id":key,"report":report}
 
 
@@ -197,35 +209,41 @@ def decide(academy,key,req):
         raise Problem("Выберите утверждение или отклонение.")
     note=string(req.get("note"),600)
     with academy.transaction() as db:
-        row=find(db,key)
-        if row["stage"] not in ("diagnosed","verified","failed","prepared"):
-            raise Problem("Решение для этого состояния недоступно.",409)
-        if db.execute("SELECT 1 FROM runs WHERE status='running' AND mode='selfdev'").fetchone():
-            raise Problem("Дождитесь завершения проектирования.",409)
-        memory=None
-        if verdict=="approved":
-            verify_base(row)
-            report=json.loads(row["report"] or "{}")
-            if row["stage"]!="verified" or not row["candidate"]:
-                raise Problem("Требуется независимая проверка.",409)
-            code=json.loads(row["candidate"])["replacement"]
-            if (not report.get("accepted") or report.get("candidate_sha")!=sha(code)
-                    or report.get("harness_sha256")!=selfdev_lab.harness_sha()):
-                raise Problem("Требуется успешный независимый отчёт для этой версии.",409)
-            body=("При проверке grade порядок ID значим. Сравнение отсортированных списков "
-                  "скрывало перестановку. Проверяйте точную последовательность; подтверждено "
-                  f"на {report['after']['passed']} контрольных случаях.")
-            memory=db.execute("""INSERT INTO memory(family,version,scope,owner,category,body,origin,status,checked_by,created)
-                VALUES(?,1,'project',?,'method',?,?,'verified',?,?)""",
-                (key,row["project"],body,"selfdev:"+key,"Оператор: "+note[:200],academy.clock().isoformat())).lastrowid
-        db.execute("UPDATE selfdev_jobs SET stage=?,review=?,memory=? WHERE id=?",(verdict,note,memory,key))
-        event(db,academy,key,"operator",verdict,note)
-        if memory:
-            event(db,academy,key,"keeper","experience_saved","Проверенный метод записан в память проекта.")
-            event(db,academy,key,"engineer","skill_suggestion",
-                  "Кандидат для отдельного Skill: проверка точного порядка идентификаторов по эталону.")
-    return {"id":key,"stage":verdict,"memory":memory}
+        return decision(db,academy,key,verdict,note)
 
+
+def decision(db,academy,key,verdict,note,*,team=None):
+    owner=db.execute("SELECT id FROM teams WHERE selfdev_id=?",(key,)).fetchone()
+    if owner and owner[0]!=team:
+        raise Problem("Решение принимается из графа команды.",409)
+    row=find(db,key)
+    if row["stage"] not in ("diagnosed","verified","failed","prepared"):
+        raise Problem("Решение для этого состояния недоступно.",409)
+    if db.execute("SELECT 1 FROM runs WHERE status='running' AND mode='selfdev'").fetchone():
+        raise Problem("Дождитесь завершения проектирования.",409)
+    memory=None
+    if verdict=="approved":
+        verify_base(row)
+        report=json.loads(row["report"] or "{}")
+        if row["stage"]!="verified" or not row["candidate"]:
+            raise Problem("Требуется независимая проверка.",409)
+        code=json.loads(row["candidate"])["replacement"]
+        if (not report.get("accepted") or report.get("candidate_sha")!=sha(code)
+                or report.get("harness_sha256")!=selfdev_lab.harness_sha()):
+            raise Problem("Требуется успешный независимый отчёт для этой версии.",409)
+        body=("При проверке grade порядок ID значим. Сравнение отсортированных списков "
+              "скрывало перестановку. Проверяйте точную последовательность; подтверждено "
+              f"на {report['after']['passed']} контрольных случаях.")
+        memory=db.execute("""INSERT INTO memory(family,version,scope,owner,category,body,origin,status,checked_by,created)
+            VALUES(?,1,'project',?,'method',?,?,'verified',?,?)""",
+            (key,row["project"],body,"selfdev:"+key,"Оператор: "+note[:200],academy.clock().isoformat())).lastrowid
+    db.execute("UPDATE selfdev_jobs SET stage=?,review=?,memory=? WHERE id=?",(verdict,note,memory,key))
+    event(db,academy,key,"operator",verdict,note)
+    if memory:
+        event(db,academy,key,"keeper","experience_saved","Проверенный метод записан в память проекта.")
+        event(db,academy,key,"engineer","skill_suggestion",
+              "Кандидат для отдельного Skill: проверка точного порядка идентификаторов по эталону.")
+    return {"id":key,"stage":verdict,"memory":memory}
 
 def state(academy,key=None):
     with closing(academy.connect()) as db:

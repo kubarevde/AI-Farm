@@ -79,12 +79,14 @@ def registry(config):
     return models
 
 
-def messages(role, data, skill, memory=(), correction=None, goal=None, job_role="executor"):
+def messages(role, data, skill, memory=(), correction=None, goal=None, job_role="executor",*,handoff=None):
     system = ('Ты проходишь учебное задание. Верни только JSON-объект с полями ids (массив строк) и method '
               '(краткая инструкция для следующего набора, без конкретных ID, до 800 символов).')
     system+=" "+adapters.DUTIES[job_role]
     prompt = {"role": LESSONS[role][0], "assignment": assignment(role,data), "input": data, "prior_method": skill}
     prompt.update(model_role=job_role, verified_memory=list(memory), correction=correction, learning_goal=goal)
+    if handoff is not None:
+        prompt["verified_handoff"]=handoff
     return [{"role": "system", "content": system}, {"role": "user", "content": json.dumps(prompt, ensure_ascii=False)}]
 
 

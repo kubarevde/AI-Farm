@@ -8,14 +8,18 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from . import engine, trials, factory, source_review, router, selfdev
+from . import engine, trials, factory, source_review, router, selfdev, teams
 from .curriculum import LESSONS
 from .management import string
 from .core import Academy, Problem
 from .management import manage
 
 STATIC = Path(__file__).with_name("static")
-ASSETS = {"/selfdev.js": ("selfdev.js","text/javascript"), "/factory.js": ("factory.js","text/javascript"), "/engine.js": ("engine.js","text/javascript"), "/sections.js": ("sections.js","text/javascript"), "/": ("index.html","text/html"), "/app.js": ("app.js","text/javascript"), "/style.css": ("style.css","text/css")}
+ASSETS = {"/teams.js": ("teams.js","text/javascript"), "/selfdev.js": ("selfdev.js","text/javascript"), "/factory.js": ("factory.js","text/javascript"), "/engine.js": ("engine.js","text/javascript"), "/sections.js": ("sections.js","text/javascript"), "/": ("index.html","text/html"), "/app.js": ("app.js","text/javascript"), "/style.css": ("style.css","text/css")}
+
+
+TEAM_POST={"/api/teams":teams.create,"/api/teams/step":teams.step,"/api/teams/stop":teams.stop,
+           "/api/teams/decision":teams.approve,"/api/team-suites":teams.make_suite}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -46,6 +50,10 @@ class Handler(BaseHTTPRequestHandler):
         try:
             service=self.server.academy
             q={k:v[-1] for k,v in parse_qs(urlsplit(self.path).query).items()}
+            if path.startswith("/api/team-suites/"):
+                return self.write(200,teams.suite_report(service,path.removeprefix("/api/team-suites/")))
+            if path.startswith("/api/teams/"):
+                return self.write(200,teams.report(service,path.removeprefix("/api/teams/")))
             if path=="/api/selfdev/index":
                 return self.write(200,selfdev.index(q.get("q","")[:160]))
             if path=="/api/selfdev":
@@ -100,7 +108,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         try:
-            if self.path != "/api/runs" and self.path!="/api/tools/run" and self.path not in ("/api/tasks","/api/tasks/step","/api/tasks/stop") and self.path not in ("/api/selfdev","/api/selfdev/check","/api/selfdev/decision") and not self.path.startswith("/api/actions/"):
+            if self.path != "/api/runs" and self.path!="/api/tools/run" and self.path not in ("/api/tasks","/api/tasks/step","/api/tasks/stop") and self.path not in ("/api/selfdev","/api/selfdev/check","/api/selfdev/decision") and self.path not in TEAM_POST and not self.path.startswith("/api/actions/"):
                 raise Problem("Страница не найдена.",404)
             origin = self.headers.get("Origin")
             if origin and urlsplit(origin).netloc != self.headers.get("Host"):
@@ -131,6 +139,8 @@ class Handler(BaseHTTPRequestHandler):
                     result=selfdev.run_checks(service,req.get("id"))
                 else:
                     result=selfdev.decide(service,req.get("id"),req)
+            elif self.path in TEAM_POST:
+                result=TEAM_POST[self.path](self.server.academy,req)
             elif self.path=="/api/tools/run":
                 with self.server.academy.transaction() as db:
                     if db.execute("SELECT 1 FROM runs WHERE status='running'").fetchone():
