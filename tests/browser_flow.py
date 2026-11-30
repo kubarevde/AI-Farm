@@ -20,7 +20,7 @@ def verify(url):
             expect(page.locator("#detail")).to_be_visible()
             expect(page.locator("#record .state")).to_have_text("Сдано")
             page.locator("#close").click()
-        expect(navigation.get_by_role("link")).to_have_count(10)
+        expect(navigation.get_by_role("link")).to_have_count(11)
         expect(page.get_by_role("heading",name="AI Ферма")).to_be_visible()
         switch("AI Academy")
         submit("baseline")
@@ -93,6 +93,21 @@ def verify(url):
         import json
         example=json.loads(datafile.value.path().read_text())
         assert example["permission"]["uses"]==["lora"]
+        switch("Self-Development")
+        page.get_by_role("button",name="Создать учебный эксперимент").click()
+        page.get_by_role("button",name="Подготовить патч").click()
+        page.get_by_role("button",name="Сохранить").click()
+        page.get_by_role("button",name="Проверить в песочнице").click()
+        expect(page.get_by_text("Ожидает решения",exact=True)).to_be_visible()
+        page.get_by_role("button",name="Решение оператора").click()
+        page.locator('#editor [name="verdict"]').select_option("approved")
+        page.locator('#editor [name="note"]').fill("Контрольная серия воспроизведена.")
+        page.get_by_role("button",name="Сохранить").click()
+        expect(page.get_by_text("Утверждено",exact=True)).to_be_visible()
+        page.get_by_role("button",name="Открыть отчёт").click()
+        expect(page.get_by_text("Независимый отчёт",exact=True)).to_be_visible()
+        expect(page.locator("#record")).to_contain_text('"passed": 54')
+        page.locator("#close").click()
         for width in (390,1366):
             page.set_viewport_size({"width":width,"height":844})
             for link in navigation.get_by_role("link").all():
@@ -107,4 +122,4 @@ if __name__=="__main__":
     parser=argparse.ArgumentParser()
     parser.add_argument("test_url",help="Адрес тестового экземпляра с пустой базой")
     verify(parser.parse_args().test_url)
-    print("Проверен полный учебный цикл и 10 разделов в двух размерах окна.")
+    print("Проверен полный учебный цикл и 11 разделов в двух размерах окна.")

@@ -182,7 +182,7 @@ class EngineTests(unittest.TestCase):
             self.assertEqual(rec["context"],[1])
             with a.connect() as db:
                 self.assertEqual(db.execute("pragma foreign_key_check").fetchall(),[])
-                self.assertEqual(db.execute("pragma user_version").fetchone()[0],5)
+                self.assertEqual(db.execute("pragma user_version").fetchone()[0],6)
 
     def test_router_rejects_partial_stale_or_fixture(self):
         conf={n:dict(url="http://127.0.0.1:1",model=n,revision=n+"-v1",cost_rank=i,capacity_rank=i)

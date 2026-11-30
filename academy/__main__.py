@@ -8,14 +8,14 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from . import engine, trials, factory, source_review, router
+from . import engine, trials, factory, source_review, router, selfdev
 from .curriculum import LESSONS
 from .management import string
 from .core import Academy, Problem
 from .management import manage
 
 STATIC = Path(__file__).with_name("static")
-ASSETS = {"/factory.js": ("factory.js","text/javascript"), "/engine.js": ("engine.js","text/javascript"), "/sections.js": ("sections.js","text/javascript"), "/": ("index.html","text/html"), "/app.js": ("app.js","text/javascript"), "/style.css": ("style.css","text/css")}
+ASSETS = {"/selfdev.js": ("selfdev.js","text/javascript"), "/factory.js": ("factory.js","text/javascript"), "/engine.js": ("engine.js","text/javascript"), "/sections.js": ("sections.js","text/javascript"), "/": ("index.html","text/html"), "/app.js": ("app.js","text/javascript"), "/style.css": ("style.css","text/css")}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -46,6 +46,12 @@ class Handler(BaseHTTPRequestHandler):
         try:
             service=self.server.academy
             q={k:v[-1] for k,v in parse_qs(urlsplit(self.path).query).items()}
+            if path=="/api/selfdev/index":
+                return self.write(200,selfdev.index(q.get("q","")[:160]))
+            if path=="/api/selfdev":
+                return self.write(200,selfdev.state(service))
+            if path.startswith("/api/selfdev/"):
+                return self.write(200,selfdev.state(service,path.removeprefix("/api/selfdev/")))
             if path.startswith("/api/tasks/"):
                 return self.write(200,router.inspect(service,path.removeprefix("/api/tasks/")))
             if path=="/api/source":
@@ -94,7 +100,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         try:
-            if self.path != "/api/runs" and self.path!="/api/tools/run" and self.path not in ("/api/tasks","/api/tasks/step","/api/tasks/stop") and not self.path.startswith("/api/actions/"):
+            if self.path != "/api/runs" and self.path!="/api/tools/run" and self.path not in ("/api/tasks","/api/tasks/step","/api/tasks/stop") and self.path not in ("/api/selfdev","/api/selfdev/check","/api/selfdev/decision") and not self.path.startswith("/api/actions/"):
                 raise Problem("Страница не найдена.",404)
             origin = self.headers.get("Origin")
             if origin and urlsplit(origin).netloc != self.headers.get("Host"):
@@ -117,6 +123,14 @@ class Handler(BaseHTTPRequestHandler):
                     result=router.step(service,req.get("task"),req.get("id"),req.get("model"),req.get("position"))
                 else:
                     result=router.stop(service,req.get("task"))
+            elif self.path in ("/api/selfdev","/api/selfdev/check","/api/selfdev/decision"):
+                service=self.server.academy
+                if self.path=="/api/selfdev":
+                    result=selfdev.create(service,req)
+                elif self.path=="/api/selfdev/check":
+                    result=selfdev.run_checks(service,req.get("id"))
+                else:
+                    result=selfdev.decide(service,req.get("id"),req)
             elif self.path=="/api/tools/run":
                 with self.server.academy.transaction() as db:
                     if db.execute("SELECT 1 FROM runs WHERE status='running'").fetchone():

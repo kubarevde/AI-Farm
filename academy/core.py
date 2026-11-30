@@ -9,7 +9,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from . import providers, engine, trials, modules, factory, spending, router
+from . import providers, engine, trials, modules, factory, spending, router, selfdev
 from .curriculum import LESSONS, assignment, exercise, grade, solve
 from .learning import migrate, context_for, metrics, observations, record_event, comparison
 from .management import Problem, string
@@ -82,6 +82,7 @@ class Academy:
             interrupted = db.execute("""UPDATE runs SET status='interrupted', finished=?, note='Сервер был остановлен. Запрос не повторялся.'
                           WHERE status='running'""", (self.clock().isoformat(),))
 
+            selfdev.recover(db,self)
             if interrupted.rowcount:
                 record_event(db,self.clock(),"recover",f"Прервано занятий: {interrupted.rowcount}")
 
@@ -90,7 +91,7 @@ class Academy:
         with closing(self.connect()) as db:
             runs = [dict(r) for r in db.execute("SELECT id,role,mode,model,label,status,started,units,metering,skill_used,note,level,module,job_role,baseline,retry_of,metrics FROM runs ORDER BY rowid DESC LIMIT 100")]
             for item in runs:
-                if item["mode"] in ("trial","routed"): item["note"]="Закрытое контрольное задание."
+                if item["mode"] in ("trial","routed","selfdev"): item["note"]="Отчёт доступен в Self-Development." if item["mode"]=="selfdev" else "Закрытое контрольное задание."
             skills = [dict(r) for r in db.execute("SELECT * FROM skills ORDER BY id DESC LIMIT 200")]
             usage = db.execute("SELECT coalesce(sum(units),0) FROM runs WHERE day=?", (day,)).fetchone()[0]
             counts = dict(db.execute("SELECT status,count(*) FROM runs GROUP BY status").fetchall())
@@ -114,6 +115,7 @@ class Academy:
             series=trials.recent(db,self)
             examples=rows("SELECT run,rights,basis,approved FROM examples ORDER BY rowid DESC LIMIT 100")
             tools=rows("SELECT * FROM tool_versions ORDER BY id DESC")
+            development=rows("SELECT id,title,project,stage,created,memory FROM selfdev_jobs ORDER BY rowid DESC LIMIT 80")
             suggestions=rows("SELECT * FROM source_proposals ORDER BY id DESC LIMIT 50")
             limits = {}
             for name,c in self.config.items():
@@ -125,7 +127,7 @@ class Academy:
                     money_used=db.execute("SELECT coalesce(sum(cost_micro),0) FROM runs WHERE day=?",(day,)).fetchone()[0])
         return dict(roles={k: dict(zip(("name","focus","lesson","rule"), v)) for k,v in LESSONS.items()}, models=self.models,
                     runs=runs, skills=skills, counts=counts, programs=programs, memory=memory, competencies=competencies,
-                    events=events, paused=paused, tools=tools, source_proposals=suggestions, series=series, examples=examples, modules={r:modules.catalog(r) for r in LESSONS}, comparisons=pairs, limits=limits, budget=dict(used=usage, limit=self.daily, output=self.output, timeout=self.timeout, timezone=str(self.zone)))
+                    events=events, paused=paused, development=development, tools=tools, source_proposals=suggestions, series=series, examples=examples, modules={r:modules.catalog(r) for r in LESSONS}, comparisons=pairs, limits=limits, budget=dict(used=usage, limit=self.daily, output=self.output, timeout=self.timeout, timezone=str(self.zone)))
 
     def run_detail(self, key):
         with closing(self.connect()) as db:
@@ -135,10 +137,10 @@ class Academy:
             result = dict(r)
             result["payload"] = json.loads(result["payload"])
             result["answer"] = json.loads(result["answer"]) if result["answer"] else None
-            result["assignment"] = factory.SPEC if result["mode"]=="factory_design" else assignment(result["role"],result["payload"])
+            result["assignment"] = factory.SPEC if result["mode"]=="factory_design" else selfdev.SPEC if result["mode"]=="selfdev" else assignment(result["role"],result["payload"])
             result["context"] = json.loads(result["context"])
             result["metrics"] = json.loads(result["metrics"]) if result["metrics"] else None
-            result["expected"] = solve(result["role"], result["payload"]) if result["mode"]!="factory_design" else None
+            result["expected"] = solve(result["role"], result["payload"]) if result["mode"] not in ("factory_design","selfdev") else None
             if result["mode"] in ("trial","routed"):
                 # Оператор видит оценки. Материалы закрытой серии остаются в локальном аудите.
                 result.update(payload={},answer=None,expected=None,note="Закрытое контрольное задание.")
@@ -154,7 +156,7 @@ class Academy:
             req=dict(req,role=trial["role"],mode="trial",model=trial["model"],project=trial["project"],
                      module=trial["module"],level=trial["level"],job_role="executor")
         role, mode, model = (req.get(k) for k in ("role","mode","model"))
-        if not all(isinstance(x,str) for x in (role, mode, model)) or role not in LESSONS or mode not in ("practice","exam","baseline","followup","diagnostic","trial","factory_design","routed") or model not in self.models:
+        if not all(isinstance(x,str) for x in (role, mode, model)) or role not in LESSONS or mode not in ("practice","exam","baseline","followup","diagnostic","trial","factory_design","routed","selfdev") or model not in self.models:
             raise Problem("Проверьте роль, режим занятия и модель.")
         if (mode=="routed")!=(routed is not None):
             raise Problem("Используйте маршрут задачи для управляемого запуска.")
@@ -179,6 +181,12 @@ class Academy:
                 raise Problem("Для проекта инструмента выберите функцию учителя.")
             need=string(req.get("need"),600)
             signature=json.dumps([signature,need])
+        job_id=None
+        if mode=="selfdev":
+            if role not in selfdev.ROLES or job_role!="teacher":
+                raise Problem("Для проектирования требуется профиль учителя и инженерная специализация.")
+            job_id=router.key(req.get("selfdev_job"))
+            signature=json.dumps([signature,job_id])
         requested_tool=req.get("tool")
         if requested_tool is not None:
             if requested_tool!="active" or mode!="practice" or module!="revision":
@@ -196,11 +204,13 @@ class Academy:
                 return {"id":key,"status":prior["status"]}
             if db.execute("SELECT 1 FROM runs WHERE status='running'").fetchone():
                 raise Problem("Другое занятие ещё выполняется.",409)
+            if db.execute("SELECT 1 FROM selfdev_jobs WHERE stage='checking'").fetchone():
+                raise Problem("Выполняется проверка Self-Development.",409)
             if db.execute("SELECT paused FROM switches").fetchone()[0]:
                 raise Problem("Запуски остановлены оператором.",409)
             if not self.models[model]["enabled"]:
                 raise Problem("Для удалённого API требуется подтверждение в конфигурации.",403)
-            scenario="router" if routed is not None else "factory" if need is not None else "academy"
+            scenario="selfdev" if job_id else "router" if routed is not None else "factory" if need is not None else "academy"
             if model!="simulator" and scenario not in config["scenarios"]:
                 raise Problem("Сценарий не разрешён в профиле API.",403)
             route_plan=None
@@ -310,6 +320,14 @@ class Academy:
                 messages=factory.design_messages(need)
                 data={"need":need}
                 skill,memory=None,[]
+            design_row=None
+            if job_id:
+                design_row=selfdev.find(db,job_id)
+                if design_row["project"]!=project:
+                    raise Problem("Проект не совпадает с экспериментом.",409)
+                messages,memory=selfdev.generate(db,design_row,role)
+                data={"selfdev_job":job_id}
+                skill=None
             # Резерв до отправки. При неопределённом результате резерв остаётся списанным.
             input_bytes=len(json.dumps(messages,ensure_ascii=False).encode())
             units = 0 if model == "simulator" else input_bytes + 128 + output
@@ -347,6 +365,8 @@ class Academy:
                 db.execute("INSERT OR REPLACE INTO cooldowns VALUES(?,?)",(model,interval_until.isoformat()))
                 if route_plan:
                     router.defer_provider(db,router.group(config,model),interval_until)
+            if design_row:
+                selfdev.event(db,self,job_id,role,"design_started","Запрос проекта · "+key)
             record_event(db,start,"start",f"{role} · {mode} · {key}")
         began = time.monotonic()
         cooldown = 0
@@ -357,9 +377,15 @@ class Academy:
         answer = None
         usage = None
         try:
-            reply = providers.invoke(dict(model=model, role=role, data=data, messages=messages, output_limit=output, timeout=timeout, config=config, cancel=stop_signal, factory_design=need is not None))
+            reply = providers.invoke(dict(model=model, role=role, data=data, messages=messages, output_limit=output, timeout=timeout, config=config, cancel=stop_signal, factory_design=need is not None, selfdev_base=design_row["base"] if design_row and model=="simulator" else None))
             answer, usage = reply["answer"], reply["usage"]
             passed,note = grade(expected,answer)
+            if design_row:
+                try:
+                    candidate=selfdev.proposal(answer)
+                    passed,note=True,"Кандидат подготовлен."
+                except Problem as exc:
+                    passed,note=False,str(exc)
             if need is not None:
                 try:
                     factory.validate(answer)
@@ -372,7 +398,7 @@ class Academy:
                 if not isinstance(method,str) or not 1 <= len(method.strip()) <= 800:
                     passed,note = False,"Для новой версии нужна непустая инструкция длиной до 800 символов."
             status = "passed" if passed else "failed"
-            measured = metrics(expected,answer,tool_seconds+time.monotonic()-began,passed) if need is None else None
+            measured = metrics(expected,answer,tool_seconds+time.monotonic()-began,passed) if need is None and not design_row else None
         except providers.Unavailable as exc:
             http_status=exc.status
             status,note="error",str(exc)
@@ -392,7 +418,9 @@ class Academy:
                     router.defer_provider(db,router.group(config,model),until)
                     if http_status==429 and config.get("endpoint_group"):
                         router.defer_provider(db,config["endpoint_group"],until)
-            if status=="passed" and candidate is not None:
+            if design_row:
+                selfdev.save_candidate(db,self,design_row,candidate if status=="passed" else None,key,role,note)
+            if status=="passed" and candidate is not None and not design_row:
                 factory.manage(db,self,"tool_draft",{"need":need,"code":candidate})
             if status == "passed" and mode == "practice":
                 engine.propose(db,key,role,module,level,source,label,method.strip(),"Успешная практика")

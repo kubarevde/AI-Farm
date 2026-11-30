@@ -40,7 +40,7 @@ def configure(config):
     if type(priority) is not int or not 0<=priority<=10000:
         raise ValueError("Приоритет профиля должен быть от 0 до 10000.")
     scenarios=config.setdefault("scenarios",["academy","factory"])
-    if not isinstance(scenarios,list) or any(s not in ("academy","factory","router") for s in scenarios):
+    if not isinstance(scenarios,list) or any(s not in ("academy","factory","router","selfdev") for s in scenarios):
         raise ValueError("Проверьте разрешённые сценарии профиля.")
 
 

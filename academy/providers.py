@@ -75,7 +75,7 @@ def registry(config):
     models["simulator"].update(model_roles=list(adapters.ROLES),revision="simulator/3",evidence="simulator",cost_rank=None)
     for name,c in config.items():
         models[name].update(kind=c["protocol"],revision=c["revision"],model_roles=c["model_roles"],
-                            remote=c["metered_remote"],pinned=c["pinned"],hours=c["hours"],context=c.get("context"),generation=c["generation"],cost_rank=c.get("cost_rank"),evidence=c["evidence"],capabilities=["JSON",c["protocol"]])
+                            scenarios=c["scenarios"],remote=c["metered_remote"],pinned=c["pinned"],hours=c["hours"],context=c.get("context"),generation=c["generation"],cost_rank=c.get("cost_rank"),evidence=c["evidence"],capabilities=["JSON",c["protocol"]])
     return models
 
 
@@ -95,6 +95,9 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 
 def call(job):
     if job["model"] == "simulator":
+        if job.get("selfdev_base") is not None:
+            from .selfdev import simulator
+            return {"answer":simulator(job["selfdev_base"]),"usage":0}
         if job.get("factory_design"):
             from .factory import TEMPLATE
             return {"answer":TEMPLATE,"usage":0}
