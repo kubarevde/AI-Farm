@@ -1,0 +1,162 @@
+"""Локальная панель. Один экземпляр сервера владеет каталогом данных."""
+import argparse
+from contextlib import closing
+import fcntl
+import json
+import os
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
+
+from . import engine, trials, factory, source_review, router
+from .curriculum import LESSONS
+from .management import string
+from .core import Academy, Problem
+from .management import manage
+
+STATIC = Path(__file__).with_name("static")
+ASSETS = {"/factory.js": ("factory.js","text/javascript"), "/engine.js": ("engine.js","text/javascript"), "/sections.js": ("sections.js","text/javascript"), "/": ("index.html","text/html"), "/app.js": ("app.js","text/javascript"), "/style.css": ("style.css","text/css")}
+
+
+class Handler(BaseHTTPRequestHandler):
+    def write(self, status, data, content_type="application/json"):
+        if content_type == "application/json":
+            data = json.dumps(data,ensure_ascii=False).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", content_type+"; charset=utf-8")
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options","nosniff")
+        self.send_header("Content-Security-Policy","default-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'")
+        self.end_headers()
+        try:
+            self.wfile.write(data)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+
+    def do_GET(self):
+        path = urlsplit(self.path).path
+        if path in ASSETS:
+            name,kind = ASSETS[path]
+            return self.write(200,(STATIC/name).read_bytes(),kind)
+        if path == "/health":
+            return self.write(200,{"status":"ok"})
+        if path == "/api/state":
+            return self.write(200,self.server.academy.info())
+        try:
+            service=self.server.academy
+            q={k:v[-1] for k,v in parse_qs(urlsplit(self.path).query).items()}
+            if path.startswith("/api/tasks/"):
+                return self.write(200,router.inspect(service,path.removeprefix("/api/tasks/")))
+            if path=="/api/source":
+                return self.write(200,source_review.snapshot(q.get("file")))
+            if path=="/api/profile":
+                role,model=q.get("role"),q.get("model","simulator")
+                if role not in LESSONS or model not in service.models:
+                    raise Problem("Неизвестная роль или модель.")
+                with closing(service.connect()) as db:
+                    return self.write(200,engine.profile(db,role,string(q.get("project","AI Academy"),100),model,trials.environment(service,model)))
+            if path=="/api/route":
+                with closing(service.connect()) as db:
+                    row=db.execute("""SELECT * FROM series WHERE role=? AND module=? AND level=? AND project=?
+                        ORDER BY rowid DESC LIMIT 1""",(q.get("role"),q.get("module","base"),q.get("level","1"),q.get("project","AI Academy"))).fetchone()
+                    report=trials.summary(db,service,row) if row else {}
+                return self.write(200,{"series":report.get("id"),"model":report.get("recommended"),
+                                       "rule":"Все задания завершённой сопоставимой серии пройдены. Минимальный заданный cost_rank среди подтверждённых профилей."})
+            if path=="/api/export":
+                use=q.get("use")
+                if use not in engine.USES: raise Problem("Неизвестная цель экспорта.")
+                self.send_response(200)
+                self.send_header("Content-Type","application/x-ndjson")
+                self.send_header("Content-Disposition",f'attachment; filename="academy-{use}.jsonl"')
+                self.send_header("Cache-Control","no-store")
+                self.end_headers()
+                with closing(service.connect()) as db:
+                    for example in engine.export_examples(db,use):
+                        self.wfile.write((json.dumps(example,ensure_ascii=False)+"\n").encode())
+                return
+            if path.startswith("/api/runs/") and "/files/" in path:
+                run,_,name=path.removeprefix("/api/runs/").partition("/files/")
+                row=service.run_detail(run)
+                file=next((f for f in row["payload"].get("files",[]) if f["name"]==name and row["mode"]=="practice"),None)
+                if file is None: raise Problem("Учебный файл не найден.",404)
+                self.send_response(200)
+                self.send_header("Content-Type","application/octet-stream")
+                self.send_header("Content-Disposition",f'attachment; filename="{file["name"]}"')
+                self.end_headers()
+                self.wfile.write(file["content"].encode())
+                return
+            if path.startswith("/api/runs/"):
+                return self.write(200,self.server.academy.run_detail(path.removeprefix("/api/runs/")))
+            raise Problem("Страница не найдена.",404)
+        except Problem as exc:
+            self.write(exc.status,{"error":str(exc)})
+
+    def do_POST(self):
+        try:
+            if self.path != "/api/runs" and self.path!="/api/tools/run" and self.path not in ("/api/tasks","/api/tasks/step","/api/tasks/stop") and not self.path.startswith("/api/actions/"):
+                raise Problem("Страница не найдена.",404)
+            origin = self.headers.get("Origin")
+            if origin and urlsplit(origin).netloc != self.headers.get("Host"):
+                raise Problem("Источник запроса не совпадает с адресом панели.",403)
+            if self.headers.get_content_type() != "application/json" or self.headers.get("X-Academy-Request") != "manual":
+                raise Problem("Ожидается ручной JSON-запрос.",415)
+            length = int(self.headers.get("Content-Length",0))
+            if not 0 < length <= 8192:
+                raise Problem("Недопустимый размер запроса.",413)
+            req = json.loads(self.rfile.read(length))
+            if not isinstance(req,dict):
+                raise Problem("Ожидается JSON-объект.")
+            if self.path == "/api/runs":
+                result = self.server.academy.run(req)
+            elif self.path in ("/api/tasks","/api/tasks/step","/api/tasks/stop"):
+                service=self.server.academy
+                if self.path=="/api/tasks":
+                    result=router.create(service,req)
+                elif self.path=="/api/tasks/step":
+                    result=router.step(service,req.get("task"),req.get("id"),req.get("model"),req.get("position"))
+                else:
+                    result=router.stop(service,req.get("task"))
+            elif self.path=="/api/tools/run":
+                with self.server.academy.transaction() as db:
+                    if db.execute("SELECT 1 FROM runs WHERE status='running'").fetchone():
+                        raise Problem("Дождитесь окончания занятия.",409)
+                    row=db.execute("SELECT id FROM tool_versions WHERE active=1").fetchone()
+                    version=factory.get(db,req.get("version",row[0] if row else None),approved=True)
+                    result={"version":version["id"],"output":factory.sandbox(json.loads(version["code"]),[req.get("input")],self.server.academy.cancel)[0]}
+            else:
+                result = manage(self.server.academy,self.path.removeprefix("/api/actions/"),req)
+            self.write(200,result)
+        except Problem as exc:
+            self.write(exc.status,{"error":str(exc)})
+        except (ValueError, UnicodeError):
+            self.write(400,{"error":"Некорректный запрос."})
+
+    def setup(self):
+        super().setup()
+        self.connection.settimeout(15)
+
+
+def main():
+    p = argparse.ArgumentParser(description="AI Academy")
+    p.add_argument("--host",default="127.0.0.1")
+    p.add_argument("--port",type=int,default=8765)
+    p.add_argument("--data",default=os.getenv("ACADEMY_DATA","data"))
+    args = p.parse_args()
+    folder = Path(args.data)
+    folder.mkdir(parents=True,exist_ok=True)
+    with (folder/".server.lock").open("a") as lock:
+        try:
+            fcntl.flock(lock,fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            p.exit(1,"Другой экземпляр уже использует этот каталог данных.\n")
+        service = Academy(folder)
+        with ThreadingHTTPServer((args.host,args.port),Handler) as server:
+            server.academy = service
+            service.recover()
+            print(f"AI Academy • http://{args.host}:{server.server_port}",flush=True)
+            server.serve_forever()
+
+
+if __name__ == "__main__":
+    main()

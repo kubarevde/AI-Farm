@@ -1,0 +1,285 @@
+{
+  "id": "11b18d29-6101-419a-b182-1f7d10b553e3",
+  "size": 3,
+  "complete": true,
+  "results": [
+    {
+      "model": "local",
+      "arm": "full",
+      "n": 3,
+      "passed": 3,
+      "quality": 100.0,
+      "spread": 0.0,
+      "critical": 0,
+      "requirements": 3,
+      "seconds": 0.246,
+      "tokens": 8230,
+      "reserved": 3,
+      "trajectory": [
+        100.0,
+        100.0,
+        100.0
+      ]
+    },
+    {
+      "model": "local",
+      "arm": "memory",
+      "n": 3,
+      "passed": 3,
+      "quality": 100.0,
+      "spread": 0.0,
+      "critical": 0,
+      "requirements": 3,
+      "seconds": 0.2373,
+      "tokens": 7861,
+      "reserved": 3,
+      "trajectory": [
+        100.0,
+        100.0,
+        100.0
+      ]
+    },
+    {
+      "model": "mentor",
+      "arm": "bare",
+      "n": 3,
+      "passed": 3,
+      "quality": 100.0,
+      "spread": 0.0,
+      "critical": 0,
+      "requirements": 3,
+      "seconds": 0.3231,
+      "tokens": 6130,
+      "reserved": 3,
+      "trajectory": [
+        100.0,
+        100.0,
+        100.0
+      ]
+    },
+    {
+      "model": "mentor",
+      "arm": "skill",
+      "n": 3,
+      "passed": 3,
+      "quality": 100.0,
+      "spread": 0.0,
+      "critical": 0,
+      "requirements": 3,
+      "seconds": 0.2737,
+      "tokens": 6499,
+      "reserved": 3,
+      "trajectory": [
+        100.0,
+        100.0,
+        100.0
+      ]
+    },
+    {
+      "model": "mentor",
+      "arm": "memory",
+      "n": 3,
+      "passed": 3,
+      "quality": 100.0,
+      "spread": 0.0,
+      "critical": 0,
+      "requirements": 3,
+      "seconds": 0.2557,
+      "tokens": 7861,
+      "reserved": 3,
+      "trajectory": [
+        100.0,
+        100.0,
+        100.0
+      ]
+    },
+    {
+      "model": "local",
+      "arm": "skill",
+      "n": 3,
+      "passed": 3,
+      "quality": 100.0,
+      "spread": 0.0,
+      "critical": 0,
+      "requirements": 3,
+      "seconds": 0.2249,
+      "tokens": 6499,
+      "reserved": 3,
+      "trajectory": [
+        100.0,
+        100.0,
+        100.0
+      ]
+    },
+    {
+      "model": "local",
+      "arm": "bare",
+      "n": 3,
+      "passed": 3,
+      "quality": 100.0,
+      "spread": 0.0,
+      "critical": 0,
+      "requirements": 3,
+      "seconds": 0.3736,
+      "tokens": 6130,
+      "reserved": 3,
+      "trajectory": [
+        100.0,
+        100.0,
+        100.0
+      ]
+    },
+    {
+      "model": "mentor",
+      "arm": "full",
+      "n": 3,
+      "passed": 3,
+      "quality": 100.0,
+      "spread": 0.0,
+      "critical": 0,
+      "requirements": 3,
+      "seconds": 0.2344,
+      "tokens": 8230,
+      "reserved": 3,
+      "trajectory": [
+        100.0,
+        100.0,
+        100.0
+      ]
+    }
+  ],
+  "effects": [
+    {
+      "left": [
+        "mentor",
+        "full"
+      ],
+      "right": [
+        "mentor",
+        "bare"
+      ],
+      "n": 3,
+      "f1_delta": 0.0,
+      "pass_delta": 0,
+      "regressed": 0
+    },
+    {
+      "left": [
+        "mentor",
+        "memory"
+      ],
+      "right": [
+        "mentor",
+        "bare"
+      ],
+      "n": 3,
+      "f1_delta": 0.0,
+      "pass_delta": 0,
+      "regressed": 0
+    },
+    {
+      "left": [
+        "mentor",
+        "skill"
+      ],
+      "right": [
+        "mentor",
+        "bare"
+      ],
+      "n": 3,
+      "f1_delta": 0.0,
+      "pass_delta": 0,
+      "regressed": 0
+    },
+    {
+      "left": [
+        "mentor",
+        "full"
+      ],
+      "right": [
+        "mentor",
+        "skill"
+      ],
+      "n": 3,
+      "f1_delta": 0.0,
+      "pass_delta": 0,
+      "regressed": 0
+    },
+    {
+      "left": [
+        "local",
+        "full"
+      ],
+      "right": [
+        "local",
+        "bare"
+      ],
+      "n": 3,
+      "f1_delta": 0.0,
+      "pass_delta": 0,
+      "regressed": 0
+    },
+    {
+      "left": [
+        "local",
+        "memory"
+      ],
+      "right": [
+        "local",
+        "bare"
+      ],
+      "n": 3,
+      "f1_delta": 0.0,
+      "pass_delta": 0,
+      "regressed": 0
+    },
+    {
+      "left": [
+        "local",
+        "skill"
+      ],
+      "right": [
+        "local",
+        "bare"
+      ],
+      "n": 3,
+      "f1_delta": 0.0,
+      "pass_delta": 0,
+      "regressed": 0
+    },
+    {
+      "left": [
+        "local",
+        "full"
+      ],
+      "right": [
+        "local",
+        "skill"
+      ],
+      "n": 3,
+      "f1_delta": 0.0,
+      "pass_delta": 0,
+      "regressed": 0
+    },
+    {
+      "left": [
+        "local",
+        "full"
+      ],
+      "right": [
+        "mentor",
+        "bare"
+      ],
+      "n": 3,
+      "f1_delta": 0.0,
+      "pass_delta": 0,
+      "regressed": 0
+    }
+  ],
+  "recommended": null,
+  "source": "две программные HTTP-фикстуры, без языковой модели",
+  "distinct_inputs": 3,
+  "total_requests": 27,
+  "portable_skill": "41546818-3397-45aa-95ce-599dc7afc5d5",
+  "training_effect_claim": false
+}

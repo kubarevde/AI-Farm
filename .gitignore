@@ -1,0 +1,19 @@
+.env
+data/
+__pycache__/
+*.pyc
+
+# Deployment material and working data
+.env.*
+!.env.example
+!*.env.example
+*.sqlite3*
+*.db
+*.db-*
+*.key
+*.pem
+*.tar.gz
+*.zip
+*.part
+compose.override.yaml
+compose.override.yml

@@ -1,0 +1,33 @@
+services:
+  academy:
+    build: .
+    image: ai-academy:0.5.0
+    ports:
+      - "127.0.0.1:${ACADEMY_PORT:-8765}:8765"
+    environment:
+      ACADEMY_TZ: ${ACADEMY_TZ:-Asia/Novosibirsk}
+      ACADEMY_DAILY_TOKENS: ${ACADEMY_DAILY_TOKENS:-16000}
+      ACADEMY_MAX_OUTPUT: ${ACADEMY_MAX_OUTPUT:-384}
+      ACADEMY_TIMEOUT: ${ACADEMY_TIMEOUT:-45}
+      ACADEMY_API_URL: ${ACADEMY_API_URL:-}
+      ACADEMY_API_APPROVED: ${ACADEMY_API_APPROVED:-0}
+      ACADEMY_PROVIDERS: ${ACADEMY_PROVIDERS:-}
+      ACADEMY_MODEL: ${ACADEMY_MODEL:-}
+      ACADEMY_API_KEY_FILE: ${ACADEMY_API_KEY_FILE:-}
+      ACADEMY_DAILY_USD_MICRO: ${ACADEMY_DAILY_USD_MICRO:-}
+      ACADEMY_INPUT_USD_MICRO_PER_MILLION: ${ACADEMY_INPUT_USD_MICRO_PER_MILLION:-}
+      ACADEMY_OUTPUT_USD_MICRO_PER_MILLION: ${ACADEMY_OUTPUT_USD_MICRO_PER_MILLION:-}
+      ACADEMY_API_KEY: ${ACADEMY_API_KEY:-}
+    volumes:
+      - academy-data:/data
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8765/health', timeout=2).close()"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+volumes:
+  academy-data:

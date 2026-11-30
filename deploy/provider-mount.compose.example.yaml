@@ -1,0 +1,9 @@
+services:
+  academy:
+    volumes:
+      - type: bind
+        source: /etc/ai-farm/exp/secrets/pilot.key
+        target: /run/ai-farm/pilot.key
+        read_only: true
+        bind:
+          create_host_path: false

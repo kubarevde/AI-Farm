@@ -1,0 +1,203 @@
+"""Адаптеры принимают только данные учебного задания. Один вызов без повторов."""
+import json
+import os
+import subprocess
+import time
+import hashlib
+import ipaddress
+import stat
+from pathlib import Path
+import re
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
+import sys
+import urllib.error
+import urllib.request
+from urllib.parse import urlsplit
+
+from . import adapters, spending
+from .curriculum import LESSONS, assignment, solve
+
+
+def configurations():
+    entries = json.loads(os.getenv("ACADEMY_PROVIDERS") or "{}")
+    if not isinstance(entries,dict) or "simulator" in entries or "api" in entries:
+        raise ValueError("Проверьте реестр ACADEMY_PROVIDERS.")
+    url, model = os.getenv("ACADEMY_API_URL"), os.getenv("ACADEMY_MODEL")
+    if bool(url) != bool(model):
+        raise ValueError("Укажите вместе ACADEMY_API_URL и ACADEMY_MODEL.")
+    if url:
+        entries["api"] = dict(url=url,model=model,key_env="ACADEMY_API_KEY", key_file=os.getenv("ACADEMY_API_KEY_FILE") or None,
+                              **{f:int(os.environ["ACADEMY_"+f.upper()]) for f in spending.FIELDS if os.getenv("ACADEMY_"+f.upper())},
+                              approved=os.getenv("ACADEMY_API_APPROVED")=="1")
+    from . import router
+    for name,c in entries.items():
+        if not re.fullmatch(r"[a-z][a-z0-9_-]{0,40}",name) or not isinstance(c,dict):
+            raise ValueError("Некорректная запись провайдера.")
+        parts = urlsplit(c["url"])
+        local = parts.hostname in ("127.0.0.1","localhost","::1")
+        if c.get("local_server") is True and not local:
+            try:
+                addr=ipaddress.ip_address(parts.hostname)
+                local=addr.is_private and not (addr.is_unspecified or addr.is_multicast or addr.is_link_local)
+            except ValueError:
+                local=parts.hostname=="host.docker.internal"
+            if not local:
+                raise ValueError("Для local_server требуется локальный адрес.")
+        hours=c.get("local_hours",[8,22])
+        if not isinstance(hours,list) or len(hours)!=2 or any(type(h) is not int for h in hours) or not 0<=hours[0]<hours[1]<=24 or (not local and hours!=[8,22]):
+            raise ValueError("Проверьте окно ручных локальных занятий.")
+        c["hours"]=hours
+        if parts.scheme not in ("http","https") or not parts.hostname or parts.username or parts.password or parts.query or parts.fragment:
+            raise ValueError("Проверьте адрес API.")
+        if not local and parts.scheme!="https":
+            raise ValueError("Для удалённого API требуется HTTPS.")
+        if not isinstance(c.get("model"),str) or not c["model"].strip():
+            raise ValueError("Требуется идентификатор модели.")
+        if "key_env" in c and (not isinstance(c["key_env"],str) or not re.fullmatch("[A-Za-z_][A-Za-z0-9_]*",c["key_env"])):
+            raise ValueError("Проверьте имя переменной для ключа API.")
+        adapters.configure(c)
+        router.configure(c)
+        if c.get("key_file") is not None and (not isinstance(c["key_file"],str) or not Path(c["key_file"]).is_absolute()):
+            raise ValueError("key_file должен быть абсолютным путём к файлу секрета.")
+        c["enabled"] = spending.configure(c,local)
+        c["source"] = hashlib.sha256((c["url"]+"\n"+c["model"]).encode()).hexdigest()
+        for field, upper in (("daily",100000000),("output",8192),("timeout",300),("interval",86400)):
+            if field in c and (type(c[field]) is not int or not 1 <= c[field] <= upper):
+                raise ValueError(f"Проверьте ограничение {field} для {name}.")
+    return entries
+
+
+def registry(config):
+    models = {"simulator":{"label":"Учебный имитатор","kind":"simulator","enabled":True,"capabilities":["JSON","Учебные сценарии"]}}
+    for name,c in config.items():
+        models[name] = dict(label=c["model"],kind="chat-completions",enabled=c["enabled"],capabilities=["Текст","Chat Completions"])
+    models["simulator"].update(model_roles=list(adapters.ROLES),revision="simulator/3",evidence="simulator",cost_rank=None)
+    for name,c in config.items():
+        models[name].update(kind=c["protocol"],revision=c["revision"],model_roles=c["model_roles"],
+                            remote=c["metered_remote"],pinned=c["pinned"],hours=c["hours"],context=c.get("context"),generation=c["generation"],cost_rank=c.get("cost_rank"),evidence=c["evidence"],capabilities=["JSON",c["protocol"]])
+    return models
+
+
+def messages(role, data, skill, memory=(), correction=None, goal=None, job_role="executor"):
+    system = ('Ты проходишь учебное задание. Верни только JSON-объект с полями ids (массив строк) и method '
+              '(краткая инструкция для следующего набора, без конкретных ID, до 800 символов).')
+    system+=" "+adapters.DUTIES[job_role]
+    prompt = {"role": LESSONS[role][0], "assignment": assignment(role,data), "input": data, "prior_method": skill}
+    prompt.update(model_role=job_role, verified_memory=list(memory), correction=correction, learning_goal=goal)
+    return [{"role": "system", "content": system}, {"role": "user", "content": json.dumps(prompt, ensure_ascii=False)}]
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def call(job):
+    if job["model"] == "simulator":
+        if job.get("factory_design"):
+            from .factory import TEMPLATE
+            return {"answer":TEMPLATE,"usage":0}
+        return {"answer": {"ids": solve(job["role"], job["data"]), "method": assignment(job["role"],job["data"])}, "usage": 0}
+    route, payload=adapters.encode(job["config"],job["messages"],job["output_limit"])
+    body=json.dumps(payload).encode()
+    headers = {"Content-Type": "application/json"}
+    key = job.get("api_key") or os.getenv(job["config"].get("key_env",""))
+    if key:
+        headers["Authorization"] = "Bearer " + key
+    request = urllib.request.Request(job["config"]["url"].rstrip("/") + route, data=body, headers=headers)
+    with urllib.request.build_opener(NoRedirect).open(request, timeout=job["timeout"]) as response:
+        raw = response.read(256_001)
+    if len(raw) > 256_000:
+        raise ValueError("response size")
+    packet = json.loads(raw)
+    usage = None
+    try:
+        content,usage=adapters.decode(job["config"]["protocol"],packet)
+        answer=json.loads(content)
+        json.dumps(answer,ensure_ascii=False).encode("utf-8")
+    except (TypeError, ValueError, KeyError, IndexError):
+        answer = {}
+    return {"answer": answer, "usage": usage if type(usage) is int and 0 <= usage <= 1000000000 else None}
+
+
+class Unavailable(RuntimeError):
+    def __init__(self, status, delay):
+        super().__init__(f"Провайдер вернул HTTP {status}.")
+        self.status, self.delay = status, delay
+
+
+def retry_delay(header):
+    try:
+        return max(1,int(header))
+    except (ValueError,TypeError):
+        try:
+            return max(1,int((parsedate_to_datetime(header)-datetime.now(timezone.utc)).total_seconds())+1)
+        except (ValueError,TypeError,OverflowError):
+            return 60
+
+
+def invoke(job):
+    cancel = job.pop("cancel")
+    if cancel.is_set():
+        raise RuntimeError("Запуск остановлен оператором.")
+    job["parent"] = os.getpid()
+    deadline = time.monotonic()+job["timeout"]
+    allowed = {"PATH","LANG","LC_ALL","PYTHONDONTWRITEBYTECODE","SYSTEMROOT"}
+    if job["model"]!="simulator":
+        allowed.update({"http_proxy","HTTP_PROXY","https_proxy","HTTPS_PROXY","no_proxy","NO_PROXY","SSL_CERT_FILE","SSL_CERT_DIR"})
+        file=job["config"].get("key_file")
+        if file:
+            try:
+                fd=os.open(file,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
+                with os.fdopen(fd,"rb") as secret:
+                    meta=os.fstat(secret.fileno())
+                    if not stat.S_ISREG(meta.st_mode) or meta.st_mode & 0o077:
+                        raise ValueError("permissions")
+                    key=secret.read(8193).decode().strip()
+                if not key or len(key)>8192 or any(not 33<=ord(ch)<=126 for ch in key):
+                    raise ValueError("secret")
+                job["api_key"]=key
+            except (OSError,ValueError):
+                raise RuntimeError("Файл ключа недоступен. Проверьте владельца и права 0400/0600.") from None
+        else:
+            allowed.add(job["config"].get("key_env",""))
+    environment = {name:value for name,value in os.environ.items() if name in allowed}
+    with subprocess.Popen([sys.executable,"-m","academy.providers"],stdin=subprocess.PIPE,
+                          stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,text=True,env=environment) as worker:
+        data = json.dumps(job)
+        try:
+            while not cancel.is_set():
+                remaining = deadline-time.monotonic()
+                if remaining <= 0:
+                    raise RuntimeError("Модель не ответила в пределах времени сессии.")
+                try:
+                    raw,_ = worker.communicate(data,timeout=min(.1,remaining))
+                    if worker.returncode:
+                        raise RuntimeError("Не удалось получить корректный ответ провайдера.")
+                    reply = json.loads(raw)
+                    if "http" in reply:
+                        raise Unavailable(reply["http"],reply["delay"])
+                    return reply
+                except subprocess.TimeoutExpired:
+                    data = None
+            raise RuntimeError("Запуск остановлен оператором.")
+        finally:
+            if worker.poll() is None:
+                worker.kill()
+                worker.wait()
+
+
+if __name__ == "__main__":
+    try:
+        import ctypes
+        import signal
+        job = json.load(sys.stdin)
+        if sys.platform.startswith("linux"):
+            if ctypes.CDLL(None).prctl(1,signal.SIGKILL,0,0,0) != 0 or os.getppid()!=job["parent"]:
+                sys.exit(1)
+        print(json.dumps(call(job)))
+    except urllib.error.HTTPError as exc:
+        print(json.dumps({"http":exc.code,"delay":retry_delay(exc.headers.get("Retry-After"))}))
+    except Exception:
+        sys.exit(1)
