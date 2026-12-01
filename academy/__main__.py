@@ -12,7 +12,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, quote, unquote, urlsplit
 
-from . import engine, trials, factory, source_review, router, selfdev, teams, workspaces, bundle_control, orchestration
+from . import engine, trials, factory, source_review, router, selfdev, teams, workspaces, bundle_control, orchestration, api_manager
 from .curriculum import LESSONS
 from .management import string
 from .core import Academy, Problem
@@ -20,7 +20,7 @@ from .management import manage
 from .storage import open_regular
 
 STATIC = Path(__file__).with_name("static")
-ASSETS = {"/workspaces.js": ("workspaces.js","text/javascript"), "/teams.js": ("teams.js","text/javascript"), "/selfdev.js": ("selfdev.js","text/javascript"), "/factory.js": ("factory.js","text/javascript"), "/engine.js": ("engine.js","text/javascript"), "/sections.js": ("sections.js","text/javascript"), "/": ("index.html","text/html"), "/app.js": ("app.js","text/javascript"), "/style.css": ("style.css","text/css")}
+ASSETS = {"/api-manager.js": ("api-manager.js","text/javascript"),"/workspaces.js": ("workspaces.js","text/javascript"), "/teams.js": ("teams.js","text/javascript"), "/selfdev.js": ("selfdev.js","text/javascript"), "/factory.js": ("factory.js","text/javascript"), "/engine.js": ("engine.js","text/javascript"), "/sections.js": ("sections.js","text/javascript"), "/": ("index.html","text/html"), "/app.js": ("app.js","text/javascript"), "/style.css": ("style.css","text/css")}
 
 
 TEAM_POST={"/api/teams":teams.create,"/api/teams/step":teams.step,"/api/teams/stop":teams.stop,
@@ -43,6 +43,16 @@ WORKSPACE_POST={
     "/api/workspaces/dynamic-consent":orchestration.consent,
     "/api/workspaces/dynamic-send":orchestration.send,
     "/api/workspaces/dynamic-step":orchestration.local,
+}
+
+MANAGER_POST={
+    "/api/api-manager/providers":api_manager.save,
+    "/api/api-manager/refresh":api_manager.refresh,
+    "/api/api-manager/state":api_manager.toggle,
+    "/api/api-manager/models":api_manager.models_edit,
+    "/api/api-manager/model":api_manager.model_edit,
+    "/api/api-manager/diagnostics":api_manager.diagnostic_prepare,
+    "/api/api-manager/diagnostics/step":api_manager.diagnostic_step,
 }
 
 
@@ -133,6 +143,12 @@ class Handler(BaseHTTPRequestHandler):
                 return self.write(200,router.inspect(service,path.removeprefix("/api/tasks/")))
             if path=="/api/source":
                 return self.write(200,source_review.snapshot(q.get("file")))
+            if path=="/api/api-manager":
+                return self.write(200,api_manager.summary(service))
+            if path.startswith("/api/api-manager/catalog/"):
+                return self.write(200,api_manager.catalog(service,path.rsplit("/",1)[1]))
+            if path.startswith("/api/api-manager/diagnostics/"):
+                return self.write(200,api_manager.diagnostic_view(service,path.rsplit("/",1)[1]))
             if path=="/api/profile":
                 role,model=q.get("role"),q.get("model","simulator")
                 if role not in LESSONS or model not in service.models:
@@ -177,7 +193,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         try:
-            if self.path != "/api/workspaces/upload-file" and self.path != "/api/runs" and self.path!="/api/tools/run" and self.path not in ("/api/tasks","/api/tasks/step","/api/tasks/stop") and self.path not in ("/api/selfdev","/api/selfdev/check","/api/selfdev/decision") and self.path not in TEAM_POST and self.path not in WORKSPACE_POST and not self.path.startswith("/api/actions/"):
+            if self.path != "/api/workspaces/upload-file" and self.path != "/api/runs" and self.path!="/api/tools/run" and self.path not in ("/api/tasks","/api/tasks/step","/api/tasks/stop") and self.path not in ("/api/selfdev","/api/selfdev/check","/api/selfdev/decision") and self.path not in TEAM_POST and self.path not in MANAGER_POST and self.path not in WORKSPACE_POST and not self.path.startswith("/api/actions/"):
                 raise Problem("Страница не найдена.",404)
             origin = self.headers.get("Origin")
             if origin and urlsplit(origin).netloc != self.headers.get("Host"):
@@ -194,7 +210,7 @@ class Handler(BaseHTTPRequestHandler):
                 name=unquote(self.headers.get("X-Workspace-Filename",""),errors="strict")
                 result=workspaces.upload_stream(self.server.academy,self.headers.get("X-Workspace-Id"),name,length,self.rfile)
                 return self.write(200,result)
-            limit = workspaces.UPLOAD_LIMIT if self.path=="/api/workspaces/upload" else 8192
+            limit = workspaces.UPLOAD_LIMIT if self.path=="/api/workspaces/upload" else 65536 if self.path in MANAGER_POST else 8192
             if not 0 < length <= limit:
                 raise Problem("Недопустимый размер запроса.",413)
             req = json.loads(self.rfile.read(length))
@@ -218,6 +234,8 @@ class Handler(BaseHTTPRequestHandler):
                     result=selfdev.run_checks(service,req.get("id"))
                 else:
                     result=selfdev.decide(service,req.get("id"),req)
+            elif self.path in MANAGER_POST:
+                result=MANAGER_POST[self.path](self.server.academy,req)
             elif self.path in WORKSPACE_POST:
                 result=WORKSPACE_POST[self.path](self.server.academy,req)
             elif self.path in TEAM_POST:

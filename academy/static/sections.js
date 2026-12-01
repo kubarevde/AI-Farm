@@ -58,7 +58,7 @@ function journalPage(){
 }
 function editor(op,fields,extra={}){
   const dlg=document.querySelector("#editor");
-  dlg.querySelector("h2").textContent={program:"Учебная программа",ws_new:"Пользовательское поручение",ws_upload:"Загрузка исходников",ws_plan:"План работы",ws_dyn_draft:"Динамический план",ws_bundle_plan:"Схема комплекта DOCX",ws_bundle_search:"Поиск по комплекту",ws_bundle_accept:"Профессиональная проверка",team_new:"Новая команда",team_decide:"Решение оператора",selfdev_design:"Подготовка патча",selfdev_decide:"Решение оператора",memory:"Версия записи",review:"Решение рецензента",revise_skill:"Новая версия навыка",tool_draft:"Черновик инструмента",tool_run:"Сравнение текстов",tool_design:"Подготовка программы моделью",source_propose:"Предложение по исходнику",series:"Создать серию",license:"Разрешения на использование"}[op];
+  dlg.querySelector("h2").textContent={program:"Учебная программа",pm_new:"Новый поставщик API",pm_edit:"Настройки поставщика",pm_model:"Параметры модели",pm_manual:"Модель вручную",pm_diagnostic:"Подготовка диагностики",ws_new:"Пользовательское поручение",ws_upload:"Загрузка исходников",ws_plan:"План работы",ws_dyn_draft:"Динамический план",ws_bundle_plan:"Схема комплекта DOCX",ws_bundle_search:"Поиск по комплекту",ws_bundle_accept:"Профессиональная проверка",team_new:"Новая команда",team_decide:"Решение оператора",selfdev_design:"Подготовка патча",selfdev_decide:"Решение оператора",memory:"Версия записи",review:"Решение рецензента",revise_skill:"Новая версия навыка",tool_draft:"Черновик инструмента",tool_run:"Сравнение текстов",tool_design:"Подготовка программы моделью",source_propose:"Предложение по исходнику",series:"Создать серию",license:"Разрешения на использование"}[op];
   const f=dlg.querySelector("form");
   f.innerHTML=fields+'<button class="action">Сохранить</button>';
   if(op==="series")f.elements.role.onchange=()=>{f.elements.module.innerHTML=options(state.modules[f.elements.role.value],"base");};
@@ -78,7 +78,7 @@ function editor(op,fields,extra={}){
         dlg.querySelector("output").textContent=`Добавлено ${result.output.added} · удалено ${result.output.removed}`;
         return;
       }
-      if(op==="tool_design")await generateTool(params); else if(op.startsWith("ws_"))await workspaceSubmit(op,params); else if(op.startsWith("team_"))await teamSubmit(op,params); else if(op.startsWith("selfdev_"))await selfdevSubmit(op,params); else await mutate(op,params); if(op==="program"&&params.role===form.role)form.level=params.level; dlg.close(); } catch(err){dlg.querySelector("output").textContent=err.message;} finally {submit.disabled=false;}
+      if(op==="tool_design")await generateTool(params); else if(op.startsWith("pm_"))await providerSubmit(op,params); else if(op.startsWith("ws_"))await workspaceSubmit(op,params); else if(op.startsWith("team_"))await teamSubmit(op,params); else if(op.startsWith("selfdev_"))await selfdevSubmit(op,params); else await mutate(op,params); if(op==="program"&&params.role===form.role)form.level=params.level; dlg.close(); } catch(err){dlg.querySelector("output").textContent=err.message;} finally {submit.disabled=false;}
   };
   dlg.querySelector("output").textContent="";
   dlg.showModal();
@@ -98,6 +98,7 @@ function setupRun(params) {
   render();
 }
 async function operate(op,id){
+  if(op.startsWith("pm_"))return providerAction(op,id);
   if(op.startsWith("ws_"))return workspaceAction(op,id);
   if(op.startsWith("team_"))return teamAction(op,id);
   if(op.startsWith("selfdev_"))return selfdevAction(op,id);

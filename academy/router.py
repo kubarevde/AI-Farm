@@ -154,8 +154,12 @@ def progress(academy,task,rows):
         return "ready",part,"initial" if not rows else "next_part"
     last=rows[-1]
     if last["status"]=="interrupted":
+        if academy.config.get(last["model"],{}).get("managed"):
+            return "waiting",part,"manual_provider_review"
         return "ready",part,"resume"
     if last["status"]=="error":
+        if academy.config.get(last["model"],{}).get("managed") and last["http_status"] not in (502,503):
+            return "waiting",part,"manual_provider_review"
         if last["http_status"] in (None,500,502,503,504) and task["allow_switch"]:
             return "ready",part,"availability"
         return "failed",None,None
@@ -268,7 +272,8 @@ def select(academy,db,task):
             item["excluded"]="same_profile_required"
             continue
         hours=conf.get("hours",[0,24])
-        if pause_at(db,conf,model,now) or not hours[0]<=local.hour<hours[1]:
+        from .api_manager import usable
+        if not usable(db,model,conf) or pause_at(db,conf,model,now) or not hours[0]<=local.hour<hours[1]:
             item["excluded"]="unavailable"
             continue
         output=min(academy.output,conf.get("output",academy.output))

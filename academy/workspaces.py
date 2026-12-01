@@ -68,7 +68,11 @@ def create(academy, req):
         explore=req.get("explore",False)
         if type(explore) is not bool:
             raise Problem("Режим исследования задаётся явно.")
-        spec.update(workflow="dynamic",explore=explore,level=router.limit(req,"level",1,1,3),
+        routing=req.get("routing","balanced")
+        auto=req.get("auto_models",False)
+        if routing not in ("balanced","quality","cost","speed","manual") or type(auto) is not bool or auto and routing=="manual":
+            raise Problem("Проверьте режим выбора моделей.")
+        spec.update(workflow="dynamic",explore=explore,routing=routing,auto_models=auto,level=router.limit(req,"level",1,1,3),
                     max_calls=router.limit(req,"max_calls",4,1,12),
                     max_parallel=router.limit(req,"max_parallel",1,1,8),
                     max_depth=router.limit(req,"max_depth",3,1,3))
@@ -544,6 +548,10 @@ def report(academy,key):
                 node["ready"]=node["ready"] and enabled
                 if node["ready"] and node["kind"] in ("dynamic_propose","dynamic_infer"):
                     node["options"]=orchestration.options(db,academy,row,node)
+                    if row["spec"].get("auto_models"):
+                        included={name for name,reason in node["options"]}
+                        node["excluded"]={name:"policy_evidence_or_availability" for name,cfg in academy.config.items()
+                            if cfg.get("managed") and name not in included}
         else:
             for node in result["nodes"]:
                 node["ready"]=bool(node["ready"] and (node["kind"]=="workspace_plan" or w["approved"]))

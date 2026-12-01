@@ -73,7 +73,7 @@ function render() {
     if (a.hash === "#"+section) a.setAttribute("aria-current","page"); else a.removeAttribute("aria-current");
   });
   if (!state) return;
-  const pages = {home:homepage,center,models:modelPage,agents:()=>agentPage(false),programs:()=>agentPage(true),
+  const pages = {home:homepage,center,models:()=>managerPanel()+modelPage(),agents:()=>agentPage(false),programs:()=>agentPage(true),
     exams:()=>examPage()+seriesCards(),knowledge:()=>memoryPage()+trainingData(),skills:()=>skillsPage()+factoryPage(),journal:journalPage,settings:settingsPage,selfdev:selfdevPage,teams:teamsPage,workspaces:workspacesPage};
   app.innerHTML = pages[section]();
   document.querySelector("#stop-all").disabled = state.paused;

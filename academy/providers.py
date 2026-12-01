@@ -118,27 +118,47 @@ def call(job):
             from .factory import TEMPLATE
             return {"answer":TEMPLATE,"usage":0}
         return {"answer": {"ids": solve(job["role"], job["data"]), "method": assignment(job["role"],job["data"])}, "usage": 0}
+    if job.get("catalog"):
+        from .managed_transport import exchange
+        return exchange(job["config"]["url"],"/models","GET",job["api_key"],None,job["timeout"],512*1024)
     route,body=request_payload(job["config"],job["messages"],job["output_limit"])
     if job.get("wire_hash") and hashlib.sha256(body).hexdigest()!=job["wire_hash"]:
         raise ValueError("Wire payload does not match the approved request")
-    headers = {"Content-Type": "application/json"}
-    key = job.get("api_key")
-    if key:
-        headers["Authorization"] = "Bearer " + key
-    request = urllib.request.Request(job["config"]["url"].rstrip("/") + route, data=body, headers=headers)
-    with urllib.request.build_opener(NoRedirect).open(request, timeout=job["timeout"]) as response:
-        raw = response.read(256_001)
-    if len(raw) > 256_000:
-        raise ValueError("response size")
-    packet = json.loads(raw)
+    headers={"Content-Type":"application/json"}
+    key=job.get("api_key")
+    if job["config"].get("managed"):
+        from .managed_transport import exchange
+        try:
+            packet=exchange(job["config"]["url"],route,"POST",key,body,job["timeout"],256000)
+        except ValueError:
+            raise ProtocolError("invalid_response") from None
+        if not isinstance(packet,dict) or packet.get("model")!=job["config"]["model"]:
+            raise ProtocolError("response_model_mismatch")
+    else:
+        if key:
+            headers["Authorization"]="Bearer "+key
+        request=urllib.request.Request(job["config"]["url"].rstrip("/")+route,data=body,headers=headers)
+        with urllib.request.build_opener(NoRedirect).open(request,timeout=job["timeout"]) as response:
+            raw=response.read(256001)
+        if len(raw)>256000:
+            raise ValueError("response size")
+        packet=json.loads(raw)
     usage = None
     try:
         content,usage=adapters.decode(job["config"]["protocol"],packet)
         answer=json.loads(content)
         json.dumps(answer,ensure_ascii=False).encode("utf-8")
-    except (TypeError, ValueError, KeyError, IndexError):
+    except (TypeError, ValueError, KeyError, IndexError, AttributeError):
+        if job["config"].get("managed"):
+            raise ProtocolError("invalid_response") from None
         answer = {}
     return {"answer": answer, "usage": usage if type(usage) is int and 0 <= usage <= 1000000000 else None}
+
+
+class ProtocolError(RuntimeError):
+    def __init__(self,code):
+        super().__init__("Провайдер вернул несовместимый ответ.")
+        self.code=code
 
 
 class Unavailable(RuntimeError):
@@ -157,6 +177,21 @@ def retry_delay(header):
             return 60
 
 
+def read_secret(file):
+    try:
+        fd=os.open(file,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
+        with os.fdopen(fd,"rb") as secret:
+            meta=os.fstat(secret.fileno())
+            if not stat.S_ISREG(meta.st_mode) or meta.st_mode & 0o077:
+                raise ValueError("permissions")
+            key=secret.read(8193).decode().strip()
+        if not key or len(key)>8192 or any(not 33<=ord(ch)<=126 for ch in key):
+            raise ValueError("secret")
+        return key
+    except (OSError,ValueError):
+        raise RuntimeError("Файл ключа недоступен. Проверьте владельца и права 0400/0600.") from None
+
+
 def invoke(job):
     cancel = job.pop("cancel")
     if cancel.is_set():
@@ -165,21 +200,11 @@ def invoke(job):
     deadline = time.monotonic()+job["timeout"]
     allowed = {"PATH","LANG","LC_ALL","PYTHONDONTWRITEBYTECODE","SYSTEMROOT"}
     if job["model"]!="simulator":
-        allowed.update({"http_proxy","HTTP_PROXY","https_proxy","HTTPS_PROXY","no_proxy","NO_PROXY","SSL_CERT_FILE","SSL_CERT_DIR"})
+        if not job["config"].get("managed"):
+            allowed.update({"http_proxy","HTTP_PROXY","https_proxy","HTTPS_PROXY","no_proxy","NO_PROXY","SSL_CERT_FILE","SSL_CERT_DIR"})
         file=job["config"].get("key_file")
         if file:
-            try:
-                fd=os.open(file,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
-                with os.fdopen(fd,"rb") as secret:
-                    meta=os.fstat(secret.fileno())
-                    if not stat.S_ISREG(meta.st_mode) or meta.st_mode & 0o077:
-                        raise ValueError("permissions")
-                    key=secret.read(8193).decode().strip()
-                if not key or len(key)>8192 or any(not 33<=ord(ch)<=126 for ch in key):
-                    raise ValueError("secret")
-                job["api_key"]=key
-            except (OSError,ValueError):
-                raise RuntimeError("Файл ключа недоступен. Проверьте владельца и права 0400/0600.") from None
+            job["api_key"]=read_secret(file)
     environment = {name:value for name,value in os.environ.items() if name in allowed}
     with subprocess.Popen([sys.executable,"-m","academy.providers"],stdin=subprocess.PIPE,
                           stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,text=True,env=environment) as worker:
@@ -194,9 +219,11 @@ def invoke(job):
                     if worker.returncode:
                         raise RuntimeError("Не удалось получить корректный ответ провайдера.")
                     reply = json.loads(raw)
-                    if "http" in reply:
-                        raise Unavailable(reply["http"],reply["delay"])
-                    return reply
+                    if isinstance(reply,dict) and "_provider_problem" in reply:
+                        raise ProtocolError(reply["_provider_problem"])
+                    if isinstance(reply,dict) and "_provider_http" in reply:
+                        raise Unavailable(reply["_provider_http"],reply["delay"])
+                    return reply["result"]
                 except subprocess.TimeoutExpired:
                     data = None
             raise RuntimeError("Запуск остановлен оператором.")
@@ -214,8 +241,10 @@ if __name__ == "__main__":
         if sys.platform.startswith("linux"):
             if ctypes.CDLL(None).prctl(1,signal.SIGKILL,0,0,0) != 0 or os.getppid()!=job["parent"]:
                 sys.exit(1)
-        print(json.dumps(call(job)))
+        print(json.dumps({"result":call(job)}))
     except urllib.error.HTTPError as exc:
-        print(json.dumps({"http":exc.code,"delay":retry_delay(exc.headers.get("Retry-After"))}))
+        print(json.dumps({"_provider_http":exc.code,"delay":retry_delay(exc.headers.get("Retry-After"))}))
+    except ProtocolError as exc:
+        print(json.dumps({"_provider_problem":exc.code}))
     except Exception:
         sys.exit(1)

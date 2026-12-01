@@ -226,7 +226,7 @@ def cancel_descendants(db,academy,row):
 def model_outcome(db,academy,team_id,node_id,key):
     row=find(db,team_id)
     node=nodes(db,team_id)[node_id]
-    r=db.execute("SELECT status,http_status,answer,metrics FROM runs WHERE id=?",(key,)).fetchone()
+    r=db.execute("SELECT status,http_status,answer,metrics,model FROM runs WHERE id=?",(key,)).fetchone()
     if node["kind"] in ("dynamic_propose","dynamic_infer"):
         from . import orchestration
         orchestration.outcome(db,academy,row,node,key)
@@ -236,7 +236,7 @@ def model_outcome(db,academy,team_id,node_id,key):
         workspaces.model_outcome(db,academy,row,node,r)
         return
     status=r["status"]
-    if status=="error" and r["http_status"] in TECHNICAL and not stopped(row,node):
+    if status=="error" and r["http_status"] in TECHNICAL and not (r["http_status"]==504 and academy.config.get(r["model"],{}).get("managed")) and not stopped(row,node):
         acknowledge(db,academy,row,node,{"reason":"Технический отказ, возможна ручная смена провайдера.","run":key},"pending")
     elif status in ("passed","failed") and node["kind"]=="solve":
         answer=json.loads(r["answer"] or "null")
