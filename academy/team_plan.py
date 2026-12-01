@@ -7,6 +7,16 @@ def compile_plan(strategy,role,module):
     def node(key,kind,agent,job,needs=(),part=None,group="main"):
         return dict(id=key,kind=kind,role=agent,specialty=LESSONS[agent][1],job=job,
                     needs=list(needs),part=part,group=group)
+    if strategy=="workspace" and module=="bundle":
+        from .bundle_control import CONTRACTS
+        roles={"unpack":"developer","registry":"keeper","index":"developer","extract":"planner",
+               "reconcile":"quality","review":"architect","edit":"developer","verify":"examiner","accept":"quality","export":"keeper"}
+        labels={"unpack":"Безопасно распаковать ZIP","registry":"Составить реестр","index":"Индексировать документы",
+                "extract":"Извлечь сведения","reconcile":"Сверить и предложить правки","review":"Утвердить правки",
+                "edit":"Внести адресные правки DOCX","verify":"Независимо проверить комплект","accept":"Зафиксировать профессиональное решение","export":"Проверить и собрать ZIP"}
+        return [node("propose","bundle_config","architect","Настроить схему и критерии"),*[
+            node(key,"bundle_"+key,roles[key],labels[key],needs,group="engineering" if key=="edit" else "main")
+            | {"inputs":list(inputs),"output":output} for key,(needs,inputs,output) in CONTRACTS.items()]]
     if strategy=="workspace":
         return [
             node("propose","workspace_plan","architect","Подготовить предложение"),

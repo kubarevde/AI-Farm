@@ -12,7 +12,7 @@ from uuid import uuid4
 import json
 import re
 
-from . import factory, router, router_context, teams, workspace_process
+from . import bundle_control, factory, router, router_context, teams, workspace_process
 from .management import Problem, string
 from .team_plan import compile_plan
 from .workspace_formats import FILE_LIMIT, name_of
@@ -59,7 +59,12 @@ def create(academy, req):
     spec = {"strategy":"workspace","project":project,"goal":goal,"max_seconds":seconds,
             "max_bytes":maximum,"models":list(dict.fromkeys(models)),"max_calls":int(bool(models)),
             "max_tokens":tokens,"max_cost":budget}
-    graph = compile_plan("workspace", "developer", None)
+    workflow=req.get("workflow","single")
+    if workflow not in ("single","bundle") or workflow=="bundle" and models:
+        raise Problem("Комплект выполняется зарегистрированными локальными инструментами.")
+    if workflow=="bundle":
+        spec["workflow"]="bundle"
+    graph = compile_plan("workspace", "developer", workflow)
     with academy.transaction() as db:
         current = db.execute("SELECT requirements FROM workspaces WHERE id=?", (key,)).fetchone()
         if current:
@@ -95,14 +100,23 @@ def limits(db,academy,row,sizes):
         raise Problem("Превышен лимит хранения рабочего пространства.",413)
 
 
-def attach(db,academy,row,kind,entries,source=None):
+def attach(db,academy,row,kind,entries,source=None,version=None):
     limits(db,academy,row,[entry.size for entry in entries.values()])
     file_id=None
     for name,value in entries.items():
         name_of("results/"+name if kind=="working" else name)
+        origin=source.get(name) if isinstance(source,dict) else source
+        sequence=version if version is not None else 2 if origin else 1
+        prior=db.execute("SELECT id,sha256 FROM workspace_files WHERE workspace=? AND kind=? AND name=? AND version=?",
+                         (row["id"],kind,name,sequence)).fetchone()
+        if prior:
+            if version is None or prior["sha256"]!=value.sha256:
+                raise Problem("Повторный этап вернул иной результат.",409)
+            file_id=prior["id"]
+            continue
         file_id=db.execute("""INSERT INTO workspace_files(workspace,kind,name,version,source,size,sha256,created)
                               VALUES(?,?,?,?,?,?,?,?)""",
-                           (row["id"],kind,name,2 if source else 1,source,value.size,value.sha256,
+                           (row["id"],kind,name,sequence,origin,value.size,value.sha256,
                             academy.clock().isoformat())).lastrowid
     return file_id
 
@@ -202,6 +216,8 @@ def suggest(goal, sources):
 
 
 def prepare_plan(db, row, w, req):
+    if bundle_control.is_bundle(row):
+        raise Problem("Для комплекта используется схема обработки.",409)
     sources=files(db,w["id"],"source")
     options=req.get("parameters",{})
     key=req.get("tool") or "auto"
@@ -352,10 +368,14 @@ def claim(academy,key,node_id,revision):
         graph=teams.nodes(db,key)
         node=graph.get(node_id)
         active(academy,row)
-        if node_id=="propose" or not w["approved"] or not node or row["revision"]!=revision or not teams.ready(academy,row,node,graph):
+        if node_id in ("propose","review","accept") or not w["approved"] or not node or row["revision"]!=revision or not teams.ready(academy,row,node,graph):
             raise Problem("Этап недоступен или ревизия устарела.",409)
         lease=uuid4().hex
         job=json.loads(w["plan"])
+        if bundle_control.is_bundle(row):
+            job,originals,output,report=bundle_control.job_inputs(db,row,node,w,job,graph)
+            teams.acknowledge(db,academy,row,node,{"lease":lease},"running")
+            return lease,row,node,job,originals,output,report
         if job["skill_version"] and node_id=="apply":
             registered=factory.get(db,job["skill_version"],approved=True)
             job["skill_code"]=registered["code"]
@@ -397,7 +417,9 @@ def finish(academy,key,node_id,lease,result,generated,kind,source,outcome):
                 elif academy.clock()>=datetime.fromisoformat(row["deadline"]):
                     result,outcome={"error":"Истёк срок рабочего пространства."},"failed"
                 elif generated:
-                    attach(db,academy,row,kind,generated,source)
+                    current=bundle_control.find(db,key) if bundle_control.is_bundle(row) else None
+                    version=bundle_control.item_version(kind,current["version"]) if current else None
+                    attach(db,academy,row,kind,generated,source,version)
                 teams.acknowledge(db,academy,row,node,result,outcome)
                 teams.cancel_descendants(db,academy,row)
         finally:
@@ -419,7 +441,12 @@ def step(academy,req):
             result,generated,kind=workspace_process.run(
                 academy.storage,folder,node_id,job,originals,working,report,
                 lambda:running(academy,key,node_id))
-            source=job["inputs"][0] if kind=="working" and job["inputs"] else None
+            source=job["inputs"][0] if kind in ("working","bundle_original") and job["inputs"] else None
+            if job.get("workflow")=="bundle":
+                if kind!=bundle_control.CONTRACTS[node_id][2]:
+                    raise Problem("Рабочий процесс вернул неверный тип результата.",409)
+                if kind=="working":
+                    source={r["name"]:r["id"] for r in originals}
             return finish(academy,key,node_id,lease,result,generated,kind,source,"done")
         except (Problem,OSError) as exc:
             detail=str(exc) if isinstance(exc,Problem) else "Ошибка ввода-вывода рабочего процесса."
@@ -452,8 +479,11 @@ def cleanup(academy,req):
             status=teams.status(academy,row,graph)
             if graph["verify"]["status"]=="done" or status not in ("failed","cancelled","stopped","expired"):
                 raise Problem("Очистка черновиков доступна для незавершённых остановленных задач.",409)
-            removed_objects=[f["sha256"] for f in files(db,w["id"],"working")]
-            removed=db.execute("DELETE FROM workspace_files WHERE workspace=? AND kind='working'",(w["id"],)).rowcount
+            current=bundle_control.find(db,w["id"])
+            version=bundle_control.item_version("working",current["version"]) if current else None
+            removed_objects=[f["sha256"] for f in files(db,w["id"],"working") if version is None or f["version"]==version]
+            removed=db.execute("""DELETE FROM workspace_files WHERE workspace=? AND kind='working'
+                AND (? IS NULL OR version=?)""",(w["id"],version,version)).rowcount
             if removed:
                 teams.event(db,academy,w["id"],"cleaned",f"Удалено черновиков: {removed}.")
         with closing(academy.connect()) as db:
@@ -468,7 +498,7 @@ def download(academy,key,fid,*,source=False):
         graph=teams.nodes(db,w["id"])
         if not source and graph["verify"]["status"]!="done":
             raise Problem("Файл доступен после независимой проверки.",404)
-        item=readable(db,w["id"],fid,("source",) if source else ("working","report","archive"))
+        item=readable(db,w["id"],fid,("source","bundle_original") if source else ("working","report","archive"))
     with academy.storage.read(item) as stream:
         yield item,stream
 
@@ -479,8 +509,22 @@ def report(academy,key):
         w=get(db,key)
         result=teams.report(academy,w["id"],db=db)
         verified=next(n for n in result["nodes"] if n["id"]=="verify")["status"]=="done"
-        result.update(requirements=w["requirements"],approved=w["approved"],plan=json.loads(w["plan"] or "null"),
-                      files=[f for f in files(db,key) if f["kind"]=="source" or verified])
+        current=bundle_control.find(db,key)
+        visible=[]
+        for item in files(db,key):
+            kind=item["kind"]
+            if kind in ("source","bundle_original"):
+                visible.append(item)
+            elif verified and kind in ("working","report","archive") and (
+                    current is None or item["version"]==bundle_control.item_version(kind,current["version"])):
+                visible.append(item)
+        result.update(requirements=w["requirements"],approved=w["approved"],plan=json.loads(w["plan"] or "null"),files=visible)
+        if current:
+            result["bundle"]={k:current[k] for k in ("version","approval")} | {
+                "config":json.loads(current["config"]),"history":[dict(r) for r in db.execute(
+                   "SELECT version,created,approval FROM bundle_plans WHERE workspace=? ORDER BY version DESC",(key,))]}
+            proposal=bundle_control.artifacts(db,key,"bundle_proposal",current["version"])
+            result["bundle"]["proposal_sha256"]=proposal[0]["sha256"] if proposal else None
         for node in result["nodes"]:
             node["ready"]=bool(node["ready"] and (node["kind"]=="workspace_plan" or w["approved"]))
     return result

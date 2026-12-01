@@ -5,9 +5,9 @@ from . import schema3
 
 def migrate(db, storage):
     version = db.execute("PRAGMA user_version").fetchone()[0]
-    if version > 9:
+    if version > 10:
         raise ValueError("База создана более новой версией AI Academy.")
-    if version == 9:
+    if version == 10:
         return
     if version < 2:
         migrate_v2(db)
@@ -28,8 +28,11 @@ def migrate(db, storage):
     if version < 8:
         from . import workspaces
         workspaces.migrate(db)
-    from . import storage as storage_schema
-    storage_schema.migrate(db,storage)
+    if version < 9:
+        from . import storage as storage_schema
+        storage_schema.migrate(db,storage)
+    from . import bundle_control
+    bundle_control.migrate(db)
 
 
 def migrate_v2(db):

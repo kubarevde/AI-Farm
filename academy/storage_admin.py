@@ -20,12 +20,12 @@ def inspect(path):
     with closing(sqlite3.connect(path.resolve().as_uri()+"?mode=ro",uri=True)) as db:
         db.execute("PRAGMA trusted_schema=OFF")
         schema=db.execute("PRAGMA user_version").fetchone()[0]
-        if schema not in (8,9):
-            raise Problem("Поддерживаются снимки SQLite схемы 8 и 9.")
+        if schema not in (8,9,10):
+            raise Problem("Поддерживаются снимки SQLite схемы 8–10.")
         if db.execute("PRAGMA integrity_check").fetchall()!=[("ok",)] or db.execute("PRAGMA foreign_key_check").fetchone():
             raise Problem("Повреждена база снимка.")
         objects={}
-        if schema==9:
+        if schema>=9:
             for digest,size in db.execute("SELECT DISTINCT sha256,size FROM workspace_files"):
                 if not isinstance(digest,str) or len(digest)!=64 or any(c not in "0123456789abcdef" for c in digest):
                     raise Problem("Некорректная ссылка в базе снимка.")

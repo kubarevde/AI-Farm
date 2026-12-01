@@ -1,4 +1,4 @@
-"""Build the 0.8.2 deployable ZIP from tracked files and a prebuilt image."""
+"""Build a deployable ZIP from tracked files and a prebuilt image."""
 import argparse
 import hashlib
 from pathlib import Path
@@ -6,7 +6,7 @@ import re
 import subprocess
 from zipfile import ZipFile, ZIP_DEFLATED, ZIP_STORED
 
-RELEASE="ai-farm-0.8.2-advanced-environment.zip"
+RELEASES={"0.8.2":"advanced-environment","0.8.3":"advanced-workspace"}
 IMAGE="ai-academy-linux-amd64.tar.gz"
 SECRET=re.compile(rb'-----BEGIN (?:[A-Z ]+ )?PRIVATE KEY-----|(?:sk-|ghp_|github_pat_|xox[baprs]-)[A-Za-z0-9_-]{20,}|(?:AKIA|ASIA)[A-Z0-9]{16}')
 
@@ -16,7 +16,8 @@ def digest(path):
         return hashlib.file_digest(stream,"sha256").hexdigest()
 
 
-def package(output):
+def package(output,version):
+    release=f"ai-farm-{version}-{RELEASES[version]}.zip"
     root=Path(__file__).resolve().parents[1]
     names=subprocess.check_output(["git","ls-files","-z"],cwd=root).decode().split("\0")
     paths={name:root/name for name in names if name}
@@ -28,7 +29,7 @@ def package(output):
         if name!=IMAGE and SECRET.search(path.read_bytes()):
             raise ValueError(f"Secret-like text in {name}")
     manifest="".join(f"{digest(path)}  {name}\n" for name,path in sorted(paths.items()))
-    target=output/RELEASE
+    target=output/release
     with ZipFile(target,"x") as archive:
         for name,path in sorted(paths.items()):
             archive.write(path,"ai-academy/"+name,compress_type=ZIP_STORED if name==IMAGE else ZIP_DEFLATED)
@@ -36,11 +37,13 @@ def package(output):
     with ZipFile(target) as archive:
         if archive.testzip() is not None:
             raise ValueError("Invalid archive")
-    (output/(RELEASE+".sha256")).write_text(f"{digest(target)}  {RELEASE}\n")
+    (output/(release+".sha256")).write_text(f"{digest(target)}  {release}\n")
     return target
 
 
 if __name__=="__main__":
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output",type=Path,help="Existing directory with the prebuilt image archive")
-    print(package(parser.parse_args().output))
+    parser.add_argument("--version",choices=RELEASES,default="0.8.3")
+    args=parser.parse_args()
+    print(package(args.output,args.version))

@@ -12,6 +12,7 @@ import sys
 from zipfile import ZipFile, ZIP_STORED
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
+from academy import document_bundle
 from academy.management import Problem
 from academy.storage import CHUNK, MIB
 from academy.workspace_formats import FILE_LIMIT, describe_docx, name_of
@@ -75,6 +76,10 @@ def read_small(record,handle,limit=FILE_LIMIT):
 
 def execute(packet,spool):
     stage,job=packet["stage"],packet["job"]
+    if job.get("workflow")=="bundle":
+        with ExitStack() as stack:
+            groups=[list(zip(packet[k],incoming(stack,packet[k]))) for k in ("originals","working","report")]
+            return document_bundle.execute(stage,job,*groups,spool)
     tool,args,ids=job["tool"]["id"],job["parameters"],job["inputs"]
     originals,working=packet["originals"],packet["working"]
     with ExitStack() as stack:

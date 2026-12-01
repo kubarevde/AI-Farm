@@ -12,7 +12,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, quote, unquote, urlsplit
 
-from . import engine, trials, factory, source_review, router, selfdev, teams, workspaces
+from . import engine, trials, factory, source_review, router, selfdev, teams, workspaces, bundle_control
 from .curriculum import LESSONS
 from .management import string
 from .core import Academy, Problem
@@ -32,6 +32,11 @@ WORKSPACE_POST={
     "/api/workspaces/plan":workspaces.plan, "/api/workspaces/model-plan":workspaces.model_plan, "/api/workspaces/approve":workspaces.approve,
     "/api/workspaces/step":workspaces.step, "/api/workspaces/stop":workspaces.stop,
     "/api/workspaces/cleanup":workspaces.cleanup,
+    "/api/workspaces/bundle-plan":bundle_control.configure,
+    "/api/workspaces/bundle-approve":bundle_control.approve,
+    "/api/workspaces/bundle-control":bundle_control.control,
+    "/api/workspaces/bundle-accept":bundle_control.accept,
+    "/api/workspaces/bundle-consent":bundle_control.consent,
 }
 
 
@@ -95,6 +100,11 @@ class Handler(BaseHTTPRequestHandler):
                 return self.write(200,[tool.contract(key) for key,tool in workspaces.TOOLS.items()])
             if path.startswith("/api/workspaces/"):
                 suffix=path.removeprefix("/api/workspaces/")
+                if "/bundle/" in suffix:
+                    key,_,kind=suffix.partition("/bundle/")
+                    offset=router.limit({"offset":int(q["offset"])} if q.get("offset","").isascii() and
+                        q.get("offset","").isdecimal() and len(q["offset"])<5 else {},"offset",0,0,3500)
+                    return self.write(200,bundle_control.view(service,key,kind,q.get("q"),offset))
                 source="/sources/" in suffix
                 key,sep,file_id=suffix.partition("/sources/" if source else "/files/")
                 if not sep:

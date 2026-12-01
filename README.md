@@ -1,6 +1,6 @@
-# AI Ферма · Advanced Environment 0.8.2
+# AI Ферма · Advanced Workspace 0.8.3
 
-0.8.2 переносит рабочие документы из SQLite в потоковое файловое хранилище и выносит обработку в ограниченные процессы. Обновление 0.8.1 переводит схему SQLite с 8 на 9. [Руководство 0.8.2](docs/ADVANCED-ENVIRONMENT-0.8.2.md) · [Результаты испытаний](docs/VERIFICATION.md)
+0.8.3 добавляет связанный граф комплектов DOCX, индекс, сверку, утверждение и независимую проверку изменений. Обновление 0.8.2 переводит SQLite со схемы 9 на 10. [Руководство](docs/ADVANCED-WORKSPACE-0.8.3.md) · [Результаты](docs/VERIFICATION.md)
 
 Инструкция по обновлению и откату в [отчёте проверки](docs/VERIFICATION.md).
 
@@ -105,7 +105,7 @@ Compose хранит базу в именованном томе `academy-data`.
 
 ## Резервная копия
 
-Снимок схемы 9 включает SQLite и файлы рабочего пространства. Используйте `python3 -m academy.storage_admin backup --data data --archive /private/academy.tar`. Для восстановления выберите новый каталог. [Операционные команды и откат](docs/DEPLOYMENT.md)
+Снимок схемы 10 включает SQLite и файлы рабочего пространства. Используйте `python3 -m academy.storage_admin backup --data data --archive /private/academy.tar`. Для восстановления выберите новый каталог. [Операционные команды и откат](docs/DEPLOYMENT.md)
 
 ## Проверка исходников
 

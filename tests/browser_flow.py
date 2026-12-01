@@ -6,6 +6,9 @@ from io import BytesIO
 from zipfile import ZipFile
 
 from test_workspaces import fixture_parts
+from test_bundle import FIELDS, fixture_document
+from academy.workspace_formats import pack
+import json
 from playwright.sync_api import sync_playwright, expect
 
 
@@ -154,6 +157,44 @@ def verify(url, password=None):
             page.get_by_role("link",name="workspace.zip").click()
         with ZipFile(downloaded.value.path()) as archive:
             assert set(archive.namelist())=={"results/result.docx","verification.json"}
+        page.locator("#close").click()
+        page.get_by_role("button",name="Создать поручение").click()
+        page.locator('#editor [name="goal"]').fill("Сверить контрольный комплект")
+        page.locator('#editor [name="workflow"]').select_option("bundle")
+        page.get_by_role("button",name="Сохранить").click()
+        bundle_card=page.get_by_text("Сверить контрольный комплект",exact=False).locator("..")
+        bundle_card.get_by_role("button",name="Открыть пространство").click()
+        page.get_by_role("button",name="Загрузить исходники").click()
+        data=pack({f"card-{index:02}.docx":fixture_document(index) for index in (0,5,6)})
+        page.locator('#editor input[type=file]').set_input_files({
+            "name":"control.zip","mimeType":"application/zip","buffer":data})
+        page.get_by_role("button",name="Сохранить").click()
+        page.get_by_role("button",name="Настроить схему комплекта").click()
+        page.locator('#editor [name="config"]').fill(json.dumps({"fields":FIELDS,
+            "authority":["card-00.docx"],"missing_marker":"[УТОЧНИТЬ]"},ensure_ascii=False))
+        page.get_by_role("button",name="Сохранить").click()
+        def bundle_step(label):
+            item=page.get_by_role("listitem").filter(has=page.get_by_text(label,exact=True))
+            button=item.get_by_role("button",name="Выполнить этап")
+            button.click()
+            expect(button).to_have_count(0)
+        for phase in ("Безопасно распаковать ZIP","Составить реестр","Индексировать документы",
+                      "Извлечь сведения","Сверить и предложить правки"):
+            bundle_step(phase)
+        page.get_by_role("button",name="Расхождения и правки").click()
+        expect(page.locator("#workspace-result del").first).to_be_visible()
+        page.get_by_role("button",name="Утвердить показанные правки").click()
+        for phase in ("Внести адресные правки DOCX","Независимо проверить комплект"):
+            bundle_step(phase)
+        page.get_by_role("button",name="Зафиксировать профессиональное решение").click()
+        page.locator('#editor [name="verdict"]').select_option("release_with_notes")
+        page.locator('#editor [name="note"]').fill("Открытое поле отмечено в отчёте.")
+        page.get_by_role("button",name="Сохранить").click()
+        bundle_step("Проверить и собрать ZIP")
+        with page.expect_download() as downloaded_bundle:
+            page.get_by_role("link",name="workspace.zip").click()
+        with ZipFile(downloaded_bundle.value.path()) as archive:
+            assert {"documents/card-05.docx","verification.json"}<=set(archive.namelist())
         page.locator("#close").click()
         for width in (390,1366):
             page.set_viewport_size({"width":width,"height":844})
