@@ -284,7 +284,7 @@ def select(academy,db,task):
             item["excluded"]="token_or_context_budget"
             continue
         try:
-            charge=spending.reserve(db,conf,day,size+128,output,source=source)
+            charge=spending.reserve(db,conf,day,size+128,output,source=source,project=task["project"],monthly=academy.farm_monthly)
         except Problem:
             item["excluded"]="daily_money_budget"
             continue

@@ -3,7 +3,7 @@ const app = document.querySelector("#app");
 const feedback = document.querySelector("#feedback");
 const dialog = document.querySelector("#detail");
 const labels = {passed:"Сдано", failed:"Не сдано", running:"В работе", error:"Ошибка API", interrupted:"Прервано", stopped:"Остановлено"};
-const modes = {dynamic:"Динамическое поручение",workspace_plan:"План поручения",team:"Команда",selfdev:"Self-Development",factory_design:"Проект программы",diagnostic:"Диагностика",trial:"Испытание",practice:"Практика", exam:"Экзамен",baseline:"Базовый замер",followup:"Замер после обучения"};
+const modes = {cycle:"Этап учебной программы",dynamic:"Динамическое поручение",workspace_plan:"План поручения",team:"Команда",selfdev:"Self-Development",factory_design:"Проект программы",diagnostic:"Диагностика",trial:"Испытание",practice:"Практика", exam:"Экзамен",baseline:"Базовый замер",followup:"Замер после обучения"};
 const form = {tool:null,module:"base",job_role:"executor",role:"planner", mode:"practice", model:"simulator",level:1,project:"AI Academy",baseline:null,retry_of:null,skill_id:null};
 let state;
 let busy = false;
@@ -50,7 +50,7 @@ function fields() {
   const r = state.roles[form.role];
   return `<section class="session"><h2>Новое занятие</h2><form id="session"><div class="fields">
     <div class="wide"><label for="role">Специалист</label><select name="role" id="role">${options(Object.fromEntries(Object.entries(state.roles).map(([k,v])=>[k,v.name])),form.role)}</select></div>
-    ${studyOptions()}<div><label for="mode">Формат</label><select name="mode" id="mode">${options(Object.fromEntries(Object.entries(modes).filter(([k])=>!["trial","factory_design","selfdev","team","workspace_plan","dynamic"].includes(k))),form.mode)}</select></div>
+    ${studyOptions()}<div><label for="mode">Формат</label><select name="mode" id="mode">${options(Object.fromEntries(Object.entries(modes).filter(([k])=>!["cycle","trial","factory_design","selfdev","team","workspace_plan","dynamic"].includes(k))),form.mode)}</select></div>
     <div><label for="model">Модель</label><select name="model" id="model">${options(Object.fromEntries(Object.entries(state.models).map(([k,v])=>[k,v.label])),form.model)}</select></div>
     <div><label for="level">Уровень</label><select name="level" id="level">${options(levels,form.level)}</select></div>
     <div><label for="project">Проект памяти</label><input id="project" name="project" maxlength="100" value="${esc(form.project)}"></div>
@@ -73,7 +73,7 @@ function render() {
     if (a.hash === "#"+section) a.setAttribute("aria-current","page"); else a.removeAttribute("aria-current");
   });
   if (!state) return;
-  const pages = {home:homepage,center,models:()=>managerPanel()+modelPage(),agents:()=>agentPage(false),programs:()=>agentPage(true),
+  const pages = {home:homepage,control:controlCenterPage,center,models:()=>managerPanel()+modelPage(),agents:()=>agentPage(false),programs:()=>agentPage(true),
     exams:()=>examPage()+seriesCards(),knowledge:()=>memoryPage()+trainingData(),skills:()=>skillsPage()+factoryPage(),journal:journalPage,settings:settingsPage,selfdev:selfdevPage,teams:teamsPage,workspaces:workspacesPage};
   app.innerHTML = pages[section]();
   document.querySelector("#stop-all").disabled = state.paused;

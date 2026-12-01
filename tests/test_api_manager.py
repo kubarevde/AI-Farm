@@ -60,7 +60,7 @@ class ManagerTests(unittest.TestCase):
         self.assertEqual((self.root/"secrets").stat().st_mode&0o777,0o700)
         self.assertEqual(path.read_text(),KEY)
         out=self.root/"backup.tar"
-        self.assertEqual(backup(self.root/"data",out),(12,0))
+        self.assertEqual(backup(self.root/"data",out),(13,0))
         self.assertNotIn(KEY.encode(),out.read_bytes())
         manager.toggle(self.a,{"id":id,"action":"revoke"})
         self.assertFalse(path.exists())

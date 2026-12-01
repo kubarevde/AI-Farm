@@ -15,10 +15,27 @@ def configure(config,local):
     return local or (config.get("approved") is True and all(name in config for name in FIELDS))
 
 
-def reserve(db,config,day,input_tokens,output_tokens,*,source=None):
+def quote(config,input_tokens,output_tokens):
     if not config.get("metered_remote"):
         return 0
-    charge=(input_tokens*config[FIELDS[1]]+output_tokens*config[FIELDS[2]]+999999)//1000000
+    return (input_tokens*config[FIELDS[1]]+output_tokens*config[FIELDS[2]]+999999)//1000000
+
+
+def reserve(db,config,day,input_tokens,output_tokens,*,source=None,project=None,monthly=None):
+    charge=quote(config,input_tokens,output_tokens)
+    if not config.get("metered_remote"):
+        return 0
+    if monthly is not None:
+        month=day[:7]+"%"
+        total=db.execute("SELECT coalesce(sum(cost_micro),0) FROM runs WHERE day LIKE ?",(month,)).fetchone()[0]
+        if total+charge>monthly:
+            raise Problem("Исчерпан месячный бюджет установки.",409)
+        cap=db.execute("SELECT monthly_micro FROM project_caps WHERE project=?",(project,)).fetchone()
+        if cap:
+            total=db.execute("SELECT coalesce(sum(cost_micro),0) FROM runs WHERE day LIKE ? AND project=?",
+                             (month,project)).fetchone()[0]
+            if total+charge>cap[0]:
+                raise Problem("Исчерпан месячный бюджет проекта.",409)
     # Shared installation ceiling: changing an alias/source cannot reset the ledger.
     spent=db.execute("SELECT coalesce(sum(cost_micro),0) FROM runs WHERE day=?",(day,)).fetchone()[0]
     if spent+charge>config[FIELDS[0]]:

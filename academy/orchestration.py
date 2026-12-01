@@ -293,7 +293,7 @@ def make_request(db,academy,row,node,graph,model):
         raise Problem("Бюджет исполнителя исчерпан.",409)
     if config.get("managed"):
         day=academy.clock().astimezone(academy.zone).date().isoformat()
-        cost=spending.reserve(db,config,day,max(0,reserve-output),output,source=config["source"])
+        cost=spending.reserve(db,config,day,max(0,reserve-output),output,source=config["source"],project=spec["project"],monthly=academy.farm_monthly)
         if cost+used["cost_micro"]>spec["max_cost"]:
             raise Problem("Денежный бюджет поручения недостаточен.",409)
         api_manager.reserve(db,academy,config,model,spec["project"],day,reserve,cost)

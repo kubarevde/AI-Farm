@@ -72,7 +72,8 @@ def manage(academy, action, req):
             db.execute("UPDATE skills SET parent_id=? WHERE id=?",(current["id"],result_id))
             detail = f"Черновик #{result_id} на основе навыка #{current['id']}."
         elif action=="activate":
-            skill = db.execute("SELECT * FROM skills WHERE id=?",(req.get("id"),)).fetchone()
+            skill = db.execute('''SELECT s.* FROM skills s JOIN runs r ON r.id=s.created_run WHERE s.id=?
+                AND coalesce(json_extract(r.environment,'$.evaluation_kind'),'model')!='fixture' ''',(req.get("id"),)).fetchone()
             if not skill or not skill["verified_run"]:
                 raise Problem("Для утверждения нужен успешный независимый экзамен.",409)
             if skill["active"]:

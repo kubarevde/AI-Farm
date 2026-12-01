@@ -25,8 +25,8 @@ def environment(academy,model):
 def select_skill(db,role,module,key):
     if key is not None and type(key) is not int:
         raise Problem("Ожидается идентификатор версии Skill.")
-    skill=db.execute("""SELECT * FROM skills WHERE role=? AND module=? AND verified_run IS NOT NULL
-        AND ((? IS NULL AND active=1) OR id=?)""",(role,module,key,key)).fetchone()
+    skill=db.execute("""SELECT s.* FROM skills s JOIN runs r ON r.id=s.created_run WHERE s.role=? AND s.module=? AND s.verified_run IS NOT NULL
+        AND coalesce(json_extract(r.environment,'$.evaluation_kind'),'model')!='fixture' AND ((? IS NULL AND s.active=1) OR s.id=?)""",(role,module,key,key)).fetchone()
     if not skill:
         raise Problem("Нужен проверенный кандидат или активная версия для этого модуля.",409)
     return skill

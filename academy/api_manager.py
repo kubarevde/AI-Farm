@@ -3,7 +3,6 @@ from contextlib import closing, contextmanager
 from datetime import timedelta
 from hashlib import sha256
 import json
-from threading import Event
 from uuid import uuid4
 
 from . import managed_transport, provider_secrets
@@ -322,6 +321,10 @@ def require(db,model,config):
 def refresh(academy,req):
     from . import providers, router
     with academy.transaction() as db:
+        from . import control_center
+        if control_center.gate(db):
+            raise Problem("Внешние вызовы остановлены оператором.",409)
+        network_stop=academy.network_cancel
         row=find(db,req.get("id"))
         policy=json.loads(row["settings"])
         now=academy.clock()
@@ -350,7 +353,7 @@ def refresh(academy,req):
     try:
         job={"model":"catalog","config":{"url":row["url"],"managed":row["id"],
              "key_file":str(provider_secrets.location(academy,row["key_ref"]))},
-             "timeout":min(15,policy["timeout"]),"cancel":Event(),"catalog":True}
+             "timeout":min(15,policy["timeout"]),"cancel":network_stop,"catalog":True}
         response=providers.invoke(job)
         data=response.get("data") if isinstance(response,dict) else None
         if not isinstance(data,list) or len(data)>MAX_MODELS:
@@ -458,9 +461,6 @@ def reserve(db,academy,config,model,project,day,units,cost):
     row=find(db,config["managed"])
     require(db,model,config)
     month=day[:7]
-    global_total=db.execute("SELECT coalesce(sum(cost_micro),0) FROM runs WHERE day LIKE ?",(month+"%",)).fetchone()[0]
-    if global_total+cost>academy.farm_monthly:
-        raise Problem("Исчерпан месячный бюджет установки.",409)
     peers=[p for p in db.execute("SELECT id,url,account,settings FROM api_providers") if
            set(scopes(row)) & set(scopes(p))]
     for ids,name in (([row["id"]],"поставщика"),([p["id"] for p in peers],"аккаунта или адреса")):
@@ -490,7 +490,7 @@ class Stop:
         self.academy,self.model,self.config,self.parent=academy,model,config,parent
 
     def is_set(self,db=None):
-        if self.parent.is_set(db) if hasattr(self.parent,"task") else self.parent.is_set():
+        if self.parent.is_set(db) if hasattr(self.parent,"with_db") or hasattr(self.parent,"task") else self.parent.is_set():
             return True
         if db is None:
             with closing(self.academy.connect()) as conn:
