@@ -40,6 +40,11 @@ function trainingPanel(plan) {
   }
   if(plan.state==="paused")actions+=btn("cc_resume","Продолжить",plan.id)+btn("cc_stop","Остановить",plan.id);
   if(["draft","failed","expired","stopped","done","unknown"].includes(plan.state))actions+=btn("cc_version","Новая версия плана",plan.id);
+  const next=plan.state==="draft"?"Проверьте план и нажмите «Начать обучение». Вызовы потребуют отдельных подтверждений.":
+    plan.state==="unknown"?"Проверьте итог и списание у поставщика. Запрос с неизвестным исходом не повторяется.":
+    plan.state==="active"?(approve?"Просмотрите экзамены и утвердите проверенную методику.":
+      running?"Дождитесь результата. Внешний запрос можно остановить.":
+      prepared?"Проверьте модель и резерв, затем подтвердите один подготовленный запрос.":"Подготовьте следующий запрос."):null;
   return panel(`<h2>${esc(plan.goal)} · v${plan.version}</h2><p>${esc(plan.project)} · ${esc(controlStates[plan.state])}
       · выполнено ${plan.progressed} из ${plan.total} этапов ${limits.synthetic?" · тестовый контур":""}</p>
     <p>Предел программы и сессии · ${micros(limits.max_micro)} USD · ${limits.max_tokens} токенов ·
@@ -47,7 +52,9 @@ function trainingPanel(plan) {
       ${limits.max_failures} допустимых неудач · один активный вызов</p>
     <p>Расход и резерв · ${micros(plan.usage.cost)} USD · ${plan.usage.tokens} токенов · ${plan.usage.calls} вызовов
        · неопределённые ${plan.usage.uncertain}${plan.project_monthly_micro===null?"":` · месячный потолок проекта ${micros(plan.project_monthly_micro)} USD`}</p>
+    <p>Осталось · ${Math.max(0,limits.max_calls-plan.usage.calls)} вызовов · ${Math.max(0,limits.max_tokens-plan.usage.tokens)} токенов · ${micros(Math.max(0,limits.max_micro-plan.usage.cost))} USD</p>
     ${plan.deadline ? `<p>Срок сессии · ${date(plan.deadline)}</p>` : ""}
+    ${next?`<p class="notice">${next}</p>`:""}
     <div class="actions">${actions}${btn("cc_open","Обновить состояние",plan.id)}</div>
     ${plan.units.map(u=>`<section class="section"><h3>${roleTitle(u.role)} · ${esc(state.modules[u.role]?.[u.module])} · уровень ${u.level}</h3>
       <p>${btn("cc_agent","История специалиста",u.role)}</p><p>${esc(controlPhases[u.phase])} · ${esc(controlCompetence[u.competence])} · до и после: ${esc(controlComparisons[u.comparison])}</p>
@@ -68,15 +75,16 @@ function controlCenterPage() {
       `<p>${btn("cc_open",s.goal,s.id)} · v${s.version} · ${esc(controlStates[s.state])}</p>`).join(""))}</div>` : "");
 }
 
-function controlEditor(previous) {
-  const defaults=previous?.spec || {};
+function controlEditor(previous,prefill) {
+  const draft=previous||prefill;
+  const defaults=draft?.spec || {};
   const num=(key,label,value,min,max)=>formField(label,`<input type="number" name="${key}" value="${defaults[key]??value}" min="${min}" max="${max}" required>`);
   const check=(key,label,checked)=>`<label class="choice"><input type="checkbox" name="${key}" ${checked?"checked":""}>${label}</label>`;
-  return editor("cc_plan",formField("Направление",`<select name="direction">${options(controlDirections,previous?.direction||"documents")}</select>`)+
-    formField("Учебная цель",`<textarea required name="goal" maxlength="600">${esc(previous?.goal||"")}</textarea>`)+
-    formField("Проект",`<input required name="project" maxlength="100" value="${esc(previous?.project||"AI Academy")}">`)+
+  return editor("cc_plan",formField("Направление",`<select name="direction">${options(controlDirections,draft?.direction||"documents")}</select>`)+
+    formField("Учебная цель",`<textarea required name="goal" maxlength="600">${esc(draft?.goal||"")}</textarea>`)+
+    formField("Проект",`<input required name="project" maxlength="100" value="${esc(draft?.project||"AI Academy")}">`)+
     `<details><summary>Специалисты (пусто — по направлению)</summary>${Object.entries(state.roles).map(([id,r])=>
-       `<label class="choice"><input type="checkbox" name="roles" value="${esc(id)}" ${previous?.units.some(u=>u.role===id)?"checked":""}>${esc(r.name)}</label>`).join("")}</details>
+       `<label class="choice"><input type="checkbox" name="roles" value="${esc(id)}" ${draft?.units?.some(u=>u.role===id)?"checked":""}>${esc(r.name)}</label>`).join("")}</details>
      <details><summary>Модели (пусто — автоматический выбор)</summary>${Object.entries(state.models).filter(([,m])=>m.enabled).map(([id,m])=>
        `<label class="choice"><input type="checkbox" name="models" value="${esc(id)}" ${defaults.models?.includes(id)?"checked":""}>${esc(m.label)}</label>`).join("")}</details>`+
      num("level","Целевой уровень",1,1,3)+num("max_calls","Предел вызовов",28,1,100)+
@@ -104,6 +112,8 @@ async function controlSubmit(op,params,form) {
     for(const key of ["research","synthetic","use_tool"])params[key]=fields.has(key);
     for(const key of ["level","max_calls","max_tokens","max_micro","max_seconds","max_failures","max_iterations"])params[key]=Number(params[key]);
     openTraining=await controlPost("",params);
+    if(page()==="setup")markSetup({session:openTraining.id});
+    if(page()==="orchestrator")location.hash="control";
   }
   await refresh();
 }

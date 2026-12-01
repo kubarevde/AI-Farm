@@ -3,9 +3,11 @@ let currentWorkspace=null;
 let workspaceBusy=false;
 
 function workspacesPage(){
-  return heading(sections.workspaces)+panel(btn("ws_new","Создать поручение"))+
-    '<div class="report-list">'+state.workspaces.map(w=>panel(
-      `<h3>${esc(w.project)}</h3><p>${esc(w.goal)} · ${esc(workspaceStatus[w.status])}</p>${btn("ws_open","Открыть пространство",w.id)}`)).join("")+"</div>";
+  const visible=state.workspaces.filter(w=>(w.project+" "+w.goal).toLowerCase().includes(workFilter.toLowerCase()));
+  return heading(sections.workspaces,"Поручения, исходники, проверка и результаты.")+
+    panel(formField("Поиск по проекту и поручению",`<input type="search" id="workspace-filter" value="${esc(workFilter)}">`)+btn("ws_new","Создать поручение"))+
+    '<div class="report-list">'+visible.map(w=>panel(
+      `<h3>${esc(w.project)}</h3><p>${esc(w.goal)} · ${esc(workspaceStatus[w.status])}</p>${btn("ws_open","Открыть пространство",w.id)}`)).join("")+(visible.length?"":panel("Поручений по выбранным условиям нет."))+"</div>";
 }
 
 const bundleViews={registry:"Реестр документов",facts:"Извлечённые сведения",issues:"Расхождения и правки",verification:"Независимая проверка"};
@@ -119,14 +121,14 @@ async function openWorkspace(id){
   if(!dialog.open)dialog.showModal();
 }
 
-async function workspaceAction(op,id){
+async function workspaceAction(op,id,intent={}){
   if(op==="ws_open")return openWorkspace(id);
   if(op==="ws_new"){
     const models={"":"Программный план","__auto":"Автоматически из реестра",...Object.fromEntries(Object.entries(state.models)
       .filter(([k,m])=>m.enabled&&m.model_roles.includes("orchestrator")&&(k==="simulator"||m.scenarios?.some(s=>["workspace","orchestration"].includes(s))))
       .map(([k,m])=>[k,m.label]))};
-    return editor(op,formField("Поручение",'<textarea name="goal" maxlength="2400" required></textarea>')+
-      formField("Тип поручения",'<select name="workflow"><option value="single">Один инструмент</option><option value="bundle">Комплект DOCX</option><option value="dynamic">Динамический граф</option></select>')+
+    return editor(op,formField("Поручение",`<textarea name="goal" maxlength="2400" required>${esc(intent.goal||"")}</textarea>`)+
+      formField("Тип поручения",`<select name="workflow">${options({single:"Один инструмент",bundle:"Комплект DOCX",dynamic:"Динамический граф"},{tool:"single",documents:"bundle",dynamic:"dynamic"}[intent.scenario]||"single")}</select>`)+
       formField("Требования",'<textarea name="requirements" maxlength="1200" required>Проверить итог и приложить отчёт.</textarea>')+
       formField("Лимит времени, секунд",'<input type="number" name="max_seconds" min="10" max="3600" value="1800" required>')+
       formField("Профиль для предложения плана",`<select name="model">${options(models,"")}</select>`)+
@@ -135,13 +137,13 @@ async function workspaceAction(op,id){
       formField("Лимит планирования, микродолл.",'<input type="number" name="max_cost_micro" min="0" max="1000000000" value="0" required>')+
       formField("Параллельность динамического графа",'<input type="number" name="max_parallel" min="1" max="8" value="1" required>')+
       formField("Лимит хранения, МиБ",`<input type="number" name="max_mib" min="1" max="${state.storage_limits.workspace/1048576}" value="${state.storage_limits.workspace/1048576}" required>`),
-      {id:newRunId(),project:form.project});
+      {id:newRunId(),project:intent.project||form.project,open:Boolean(intent.scenario)});
   }
   const w=currentWorkspace;
   if(!w||workspaceBusy&&op!=="ws_stop")return;
   if(op==="ws_upload"){
     dialog.close();
-    return editor(op,formField("Исходные файлы",'<input name="files" type="file" multiple required>'),{id:w.id});
+    return editor(op,`<p class="notice">До ${state.storage_limits.file/1048576} МиБ на файл. Комплект DOCX принимает документы .docx. Доступные файлы зависят от сценария.</p>`+formField("Исходные файлы",'<input name="files" type="file" multiple required>'),{id:w.id});
   }
   if(op==="ws_dyn_draft"){
     dialog.close();
@@ -250,6 +252,10 @@ async function workspaceSubmit(op,params){
       project:params.project,max_seconds:Number(params.max_seconds),max_bytes:Number(params.max_mib)*1048576,
       workflow:params.workflow,explore:params.explore==="yes",routing:params.routing,auto_models:params.workflow==="dynamic"&&params.model==="__auto",max_parallel:Number(params.max_parallel),models:params.workflow!=="bundle"&&params.model&&params.model!=="__auto"?[params.model]:[],max_cost_micro:Number(params.max_cost_micro)});
     await refresh();
+    if(params.open){
+      document.querySelector("#editor").close();
+      await openWorkspace(params.id);
+    }
     return;
   }
   if(op==="ws_bundle_search"){

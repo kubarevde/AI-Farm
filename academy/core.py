@@ -9,7 +9,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from . import control_center, admission, api_manager, orchestration, providers, engine, trials, modules, factory, spending, router, router_context, selfdev, teams
+from . import operator, control_center, admission, api_manager, orchestration, providers, engine, trials, modules, factory, spending, router, router_context, selfdev, teams
 from .curriculum import LESSONS, assignment, exercise, grade, solve
 from .learning import RECENT_MEMORY_POLICY, migrate, context_for, metrics, observations, record_event, comparison
 from .management import Problem, string
@@ -115,6 +115,7 @@ class Academy:
     def info(self):
         day = self.clock().astimezone(self.zone).date().isoformat()
         with closing(self.connect()) as db:
+            overview = operator.summary(db,self.clock().isoformat())
             runs = [dict(r) for r in db.execute("SELECT id,role,mode,model,label,status,started,units,metering,skill_used,note,level,module,job_role,baseline,retry_of,metrics FROM runs ORDER BY rowid DESC LIMIT 100")]
             for item in runs:
                 if item["mode"] in ("trial","routed","selfdev","team","cycle"): item["note"]="Отчёт доступен в Self-Development." if item["mode"]=="selfdev" else "Закрытое контрольное задание."
@@ -127,8 +128,10 @@ class Academy:
             programs = {r["role"]:dict(r) for r in db.execute("SELECT * FROM programs")}
             for role,lesson in LESSONS.items():
                 programs.setdefault(role,dict(role=role,goal=lesson[2],level=1,module="base"))
-            competencies = rows("""SELECT role,level,label,model,count(*) attempts,sum(status='passed') passed
-                FROM runs WHERE mode='exam' AND status IN ('failed','passed') GROUP BY role,level,source""")
+            competencies = rows("""SELECT role,module,level,label,model,json_extract(environment,'$.revision') revision,
+                json_extract(environment,'$.evidence') evidence,count(*) attempts,sum(status='passed') passed,
+                coalesce(sum(json_extract(metrics,'$.errors')),0) rubric_errors
+                FROM runs WHERE mode='exam' AND status IN ('failed','passed') GROUP BY role,module,level,source,revision,evidence""")
             events = rows("SELECT * FROM events ORDER BY id DESC LIMIT 100")
             paused = bool(db.execute("SELECT paused FROM switches").fetchone()[0])
             pairs = rows("""SELECT a.id baseline,b.id followup,a.role,a.level,a.model,a.label,
@@ -153,7 +156,7 @@ class Academy:
                     timeout=min(self.timeout,c.get("timeout",self.timeout)),output=min(self.output,c.get("output",self.output)),
                     cooldown=cooldown[0] if cooldown else None,money_limit=c.get("daily_usd_micro"),
                     money_used=db.execute("SELECT coalesce(sum(cost_micro),0) FROM runs WHERE day=?",(day,)).fetchone()[0])
-        return dict(provider_manager=api_manager.summary(self),control_center=control_center.view(self),roles={k: dict(zip(("name","focus","lesson","rule"), v)) for k,v in LESSONS.items()}, models=self.models,
+        return dict(overview=overview,provider_manager=api_manager.summary(self),control_center=control_center.view(self),roles={k: dict(zip(("name","focus","lesson","rule"), v)) for k,v in LESSONS.items()}, models=self.models,
                     runs=runs, skills=skills, counts=counts, programs=programs, memory=memory, competencies=competencies,
                     events=events, paused=paused, development=development, teams=team_directory, workspaces=workspace_directory,
                     storage_limits=dict(file=self.storage.file_limit,count=self.storage.count_limit,workspace=self.storage.workspace_limit), tools=tools, source_proposals=suggestions, series=series, examples=examples, modules={r:modules.catalog(r) for r in LESSONS}, comparisons=pairs, limits=limits, budget=dict(used=usage, limit=self.daily, output=self.output, timeout=self.timeout, timezone=str(self.zone)))

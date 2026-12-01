@@ -17,7 +17,7 @@ from test_orchestration import example
 KEY="browser-fixture-credential"
 
 
-def server(folder, curriculum=False):
+def server(folder, curriculum=False, port=0):
     from academy import __main__, core
     gateway=Fixture(KEY)
     gateway.reply=lambda value: example() if "operations" in value else (
@@ -31,8 +31,16 @@ def server(folder, curriculum=False):
                 ids=["fixture deliberate miss"]
             return {"ids":ids,"method":"Проверить подпись, пределы изменений и кратности строк."}
         gateway.reply=reply
-    sys.argv=["academy","--data",folder,"--host","127.0.0.1","--port","0","--require-auth"]
-    with fixtures({"models.browser.example":gateway}),patch.object(__main__,"Academy",
+    mapping={"models.browser.example":gateway}
+    if curriculum:
+        denied=Fixture(KEY)
+        denied.status=503
+        mismatch=Fixture(KEY)
+        mismatch.actual="unexpected-fixture-model"
+        mismatch.reply=lambda value: {"ids":[]}
+        mapping.update({"unavailable.browser.example":denied,"unknown.browser.example":mismatch})
+    sys.argv=["academy","--data",folder,"--host","127.0.0.1","--port",str(port),"--require-auth"]
+    with fixtures(mapping),patch.object(__main__,"Academy",
                 side_effect=lambda path:core.Academy(path,clock=lambda:datetime(2026,12,1,12,tzinfo=timezone.utc))):
         __main__.main()
 
@@ -49,7 +57,7 @@ def verify():
                 browser=p.chromium.launch(executable_path=shutil.which("chromium"),headless=True,args=["--no-sandbox"])
                 page=browser.new_page(locale="ru",http_credentials={"username":"operator","password":password})
                 page.goto(url)
-                navigation=page.get_by_role("navigation")
+                navigation=page.get_by_role("navigation",name="Основные разделы")
                 page_errors=[]
                 page.on("pageerror",lambda exception:page_errors.append(str(exception)))
                 navigation.get_by_role("link",name="Модели и API",exact=True).click()

@@ -21,16 +21,17 @@ function newRunId() {
 }
 function page() {
   const name = location.hash.slice(1);
-  return Object.hasOwn(sections,name) ? name : "home";
+  return Object.hasOwn(sections,name)||["setup","orchestrator","approvals","resources","competencies","system"].includes(name) ? name : "home";
 }
 function date(value) {
   return new Intl.DateTimeFormat("ru-RU",{dateStyle:"short",timeStyle:"short",timeZone:state.budget.timezone}).format(new Date(value));
 }
 async function api(url, options) {
   const response = await fetch(url, options);
-  const data = await response.json();
+  const data = await response.json().catch(()=>({}));
   if (!response.ok) {
-    const error = new Error(data.error || "Ошибка запроса");
+    const explanation={401:"Откройте панель с учётной записью оператора.",413:"Размер файла или запроса превышает лимит.",429:"Поставщик ограничил частоту. Проверьте паузу в разделе «Модели и API».",503:"Поставщик временно недоступен. Проверьте его состояние."};
+    const error = new Error(data.error || explanation[response.status] || "Запрос не выполнен. Проверьте состояние и журнал.");
     error.status = response.status;
     throw error;
   }
@@ -69,14 +70,13 @@ function center() {
 }
 function render() {
   const section = page();
-  document.querySelectorAll("nav a").forEach(a => {
-    if (a.hash === "#"+section) a.setAttribute("aria-current","page"); else a.removeAttribute("aria-current");
-  });
+  sectionShell(section);
   if (!state) return;
-  const pages = {home:homepage,control:controlCenterPage,center,models:()=>managerPanel()+modelPage(),agents:()=>agentPage(false),programs:()=>agentPage(true),
-    exams:()=>examPage()+seriesCards(),knowledge:()=>memoryPage()+trainingData(),skills:()=>skillsPage()+factoryPage(),journal:journalPage,settings:settingsPage,selfdev:selfdevPage,teams:teamsPage,workspaces:workspacesPage};
+  const pages = {home:homeExperience,setup:setupPage,orchestrator:orchestratorPage,approvals:approvalPage,system:approvalPage,resources:resourcesPage,
+    competencies:competencePage,control:controlCenterPage,center,models:()=>managerPanel()+modelPage(),agents:()=>agentPage(false),programs:()=>agentPage(true),
+    exams:()=>examPage()+seriesCards(),knowledge:()=>memoryPage()+trainingData(),skills:()=>skillsPage()+factoryPage(),journal:journalPage,
+    settings:settingsPage,selfdev:selfdevPage,teams:teamsPage,workspaces:workspacesPage};
   app.innerHTML = pages[section]();
-  document.querySelector("#stop-all").disabled = state.paused;
   app.setAttribute("aria-busy","false");
 }
 async function refresh() {
@@ -84,6 +84,7 @@ async function refresh() {
   state = await api("/api/state");
   if(initial){form.level=state.programs[form.role].level; form.module=state.programs[form.role].module;}
   render();
+  void loadView(page());
 }
 async function showRecord(id) {
   const r = await api("/api/runs/"+encodeURIComponent(id));
@@ -114,6 +115,7 @@ app.addEventListener("click",async e => {
   if (button) try { await showRecord(button.dataset.record); } catch (err) { feedback.textContent = err.message; }
 });
 app.addEventListener("submit",async e => {
+  if(e.target.id!=="session")return;
   e.preventDefault();
   if (busy) return;
   busy = true;
@@ -136,13 +138,30 @@ app.addEventListener("submit",async e => {
   }
 });
 document.querySelector("#close").onclick = () => dialog.close();
-window.addEventListener("hashchange",() => { feedback.textContent = ""; render(); });
-document.querySelector("#menu").innerHTML=Object.entries(sections).map(([id,name])=>`<a href="#${id}">${esc(name)}</a>`).join("");
+window.addEventListener("hashchange",() => {
+  showNotice("");
+  toggleMenu(false);
+  render();
+  void loadView(page());
+  document.querySelector("#content").focus({preventScroll:true});
+  window.scrollTo(0,0);
+});
+initExperience();
 document.querySelector("#close-editor").onclick=()=>document.querySelector("#editor").close();
-document.querySelector("#stop-all").onclick=()=>mutate("pause").catch(err=>feedback.textContent=err.message);
+document.querySelector("#stop-all").onclick=async()=>{
+  if(!state)return;
+  if(state.control_center.network_paused){location.hash="settings";return;}
+  try{
+    await controlPost("/network",{paused:true});
+    await refresh();
+    showNotice("Ожидание остановлено. Проверьте неизвестные исходы в журнале.");
+  }catch(err){showNotice(err,true);}
+};
 document.addEventListener("click",async e=>{
   const b=e.target.closest("[data-op]");
-  if(b)try{await operate(b.dataset.op,b.dataset.id)}catch(err){feedback.textContent=err.message;}
+  if(!b||b.disabled)return;
+  b.disabled=true;
+  try{await operate(b.dataset.op,b.dataset.id);}catch(err){showNotice(err,true);}finally{b.disabled=false;}
 });
 app.addEventListener("input",e=>{
   if(e.target.id==="skills-filter"){
