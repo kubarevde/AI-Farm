@@ -141,6 +141,7 @@ def reload(academy):
             if policy["interval"]:
                 c["interval"]=policy["interval"]
             adapters.configure(c)
+            c["pinned"] = bool(meta.get("revision") and meta["revision"] != "unpublished")
             router.configure(c)
             config[record["id"]]=c
     academy.registry_state=(config,providers.registry(config))

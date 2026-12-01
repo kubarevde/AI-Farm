@@ -1,6 +1,6 @@
 # AI Farm OS — инструкции для Codex
 
-Рабочая база — AI Farm 0.8.7 User Experience, схема SQLite 13. Начните с [руководства 0.8.7](docs/USER-EXPERIENCE-0.8.7.md) и [фактического отчёта](docs/VERIFICATION.md).
+Рабочая база — AI Farm 0.8.8 Integration & Security Audit, схема SQLite 13. Отсутствующую ревизию оставляйте незакреплённой. Подписочный API остаётся внешним. Перед подключением реального ключа изучите [аудит](docs/INDEPENDENT-AUDIT-0.8.8.md) и [протокол](docs/FIRST-REAL-LAUNCH.md). Для работы с панелью начните с [руководства 0.8.7](docs/USER-EXPERIENCE-0.8.7.md) и [фактического отчёта](docs/VERIFICATION.md).
 
 ## Где начать
 
