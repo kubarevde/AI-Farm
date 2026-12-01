@@ -1,0 +1,102 @@
+acl	2.3.2-2	CVE-2026-54369	not yet assigned	open
+acl	2.3.2-2	CVE-2026-54370	not yet assigned	open
+apt	3.0.4	CVE-2011-3374	unimportant	open
+attr	1:2.5.2-3	CVE-2026-54371	not yet assigned	open
+bash	5.2.37-2	TEMP-0841856-B18BAF	unimportant	open
+bzip2	1.0.8-6	CVE-2026-42250	not yet assigned	open
+coreutils	9.7-3	CVE-2017-18018	unimportant	open
+coreutils	9.7-3	CVE-2025-5278	unimportant	open
+coreutils	9.7-3	CVE-2026-56391	unimportant	open
+coreutils	9.7-3	CVE-2026-56392	unimportant	open
+dash	0.5.12-12	CVE-2026-102473	unimportant	open
+dash	0.5.12-12	CVE-2026-102474	unimportant	open
+diffutils	1:3.10-4	CVE-2026-53910	unimportant	open
+dpkg	1.22.22	CVE-2026-91094	not yet assigned	open
+gcc-14	14.2.0-19	CVE-2026-102010	not yet assigned	open
+gcc-14	14.2.0-19	CVE-2026-114690	not yet assigned	open
+gcc-14	14.2.0-19	CVE-2026-114691	not yet assigned	open
+gcc-14	14.2.0-19	CVE-2026-115455	not yet assigned	open
+gcc-14	14.2.0-19	CVE-2026-115456	not yet assigned	open
+gcc-14	14.2.0-19	CVE-2026-125709	not yet assigned	open
+gcc-14	14.2.0-19	CVE-2026-95619	not yet assigned	open
+glibc	2.41-12+deb13u5	CVE-2010-4756	unimportant	open
+glibc	2.41-12+deb13u5	CVE-2018-20796	unimportant	open
+glibc	2.41-12+deb13u5	CVE-2019-1010022	unimportant	open
+glibc	2.41-12+deb13u5	CVE-2019-1010023	unimportant	open
+glibc	2.41-12+deb13u5	CVE-2019-1010024	unimportant	open
+glibc	2.41-12+deb13u5	CVE-2019-1010025	unimportant	open
+glibc	2.41-12+deb13u5	CVE-2019-9192	unimportant	open
+glibc	2.41-12+deb13u5	CVE-2026-100290	not yet assigned	open
+glibc	2.41-12+deb13u5	CVE-2026-115819	not yet assigned	open
+glibc	2.41-12+deb13u5	CVE-2026-121757	not yet assigned	open
+glibc	2.41-12+deb13u5	CVE-2026-121758	not yet assigned	open
+glibc	2.41-12+deb13u5	CVE-2026-124024	not yet assigned	open
+glibc	2.41-12+deb13u5	CVE-2026-126765	not yet assigned	open
+glibc	2.41-12+deb13u5	CVE-2026-84243	not yet assigned	open
+libseccomp	2.6.0-2	TEMP-0000000-402D17	not yet assigned	open
+libseccomp	2.6.0-2	TEMP-0000000-414660	not yet assigned	open
+libseccomp	2.6.0-2	TEMP-0000000-43231F	not yet assigned	open
+libseccomp	2.6.0-2	TEMP-0000000-AE2C66	not yet assigned	open
+libseccomp	2.6.0-2	TEMP-0000000-ED49F3	not yet assigned	open
+libseccomp	2.6.0-2	TEMP-0000000-F88C7E	not yet assigned	open
+libseccomp	2.6.0-2	TEMP-0000000-FCA4C0	not yet assigned	open
+libzstd	1.5.7+dfsg-1	CVE-2026-124851	not yet assigned	resolved
+ncurses	6.5+20250216-2	CVE-2025-6141	not yet assigned	open
+ncurses	6.5+20250216-2	CVE-2025-69720	not yet assigned	open
+openssl	3.5.9-1~deb13u1	CVE-2026-107493	not yet assigned	open
+openssl	3.5.9-1~deb13u1	CVE-2026-107494	not yet assigned	open
+openssl	3.5.9-1~deb13u1	CVE-2026-107496	not yet assigned	open
+openssl	3.5.9-1~deb13u1	CVE-2026-121481	not yet assigned	open
+openssl	3.5.9-1~deb13u1	CVE-2026-121482	not yet assigned	open
+openssl	3.5.9-1~deb13u1	CVE-2026-124709	not yet assigned	open
+openssl	3.5.9-1~deb13u1	CVE-2026-35190	not yet assigned	open
+openssl	3.5.9-1~deb13u1	CVE-2026-84785	not yet assigned	open
+openssl	3.5.9-1~deb13u1	CVE-2026-84786	not yet assigned	open
+openssl	3.5.9-1~deb13u1	CVE-2026-88822	not yet assigned	open
+openssl	3.5.9-1~deb13u1	CVE-2026-88823	not yet assigned	open
+openssl	3.5.9-1~deb13u1	CVE-2026-95690	not yet assigned	open
+openssl	3.5.9-1~deb13u1	CVE-2026-95691	not yet assigned	open
+openssl	3.5.9-1~deb13u1	CVE-2026-95692	not yet assigned	open
+pam	1.7.0-5	CVE-2026-137898	unimportant	open
+pam	1.7.0-5	CVE-2026-54411	not yet assigned	open
+perl	5.40.1-6+deb13u1	CVE-2011-4116	unimportant	open
+perl	5.40.1-6+deb13u1	CVE-2026-15534	not yet assigned	open
+perl	5.40.1-6+deb13u1	CVE-2026-40558	not yet assigned	open
+perl	5.40.1-6+deb13u1	CVE-2026-82560	not yet assigned	open
+perl	5.40.1-6+deb13u1	CVE-2026-9538	not yet assigned	open
+shadow	1:4.17.4-2	CVE-2007-5686	unimportant	open
+shadow	1:4.17.4-2	CVE-2024-56433	not yet assigned	open
+shadow	1:4.17.4-2	CVE-2026-135901	not yet assigned	resolved
+shadow	1:4.17.4-2	TEMP-0628843-DBAD28	unimportant	open
+sqlite3	3.46.1-7+deb13u2	CVE-2021-45346	unimportant	open
+sqlite3	3.46.1-7+deb13u2	CVE-2025-70873	unimportant	open
+sqlite3	3.46.1-7+deb13u2	CVE-2026-119371	not yet assigned	open
+sqlite3	3.46.1-7+deb13u2	CVE-2026-119372	not yet assigned	open
+sqlite3	3.46.1-7+deb13u2	CVE-2026-119373	not yet assigned	open
+sqlite3	3.46.1-7+deb13u2	CVE-2026-119374	not yet assigned	open
+sqlite3	3.46.1-7+deb13u2	CVE-2026-119375	not yet assigned	open
+sqlite3	3.46.1-7+deb13u2	CVE-2026-119376	not yet assigned	open
+sqlite3	3.46.1-7+deb13u2	CVE-2026-119377	not yet assigned	open
+sqlite3	3.46.1-7+deb13u2	CVE-2026-119378	not yet assigned	open
+sqlite3	3.46.1-7+deb13u2	CVE-2026-119379	not yet assigned	open
+sqlite3	3.46.1-7+deb13u2	CVE-2026-119591	not yet assigned	open
+sqlite3	3.46.1-7+deb13u2	CVE-2026-50812	not yet assigned	open
+sqlite3	3.46.1-7+deb13u2	CVE-2026-50813	not yet assigned	open
+systemd	257.13-1~deb13u1	CVE-2013-4392	unimportant	open
+systemd	257.13-1~deb13u1	CVE-2023-31437	unimportant	open
+systemd	257.13-1~deb13u1	CVE-2023-31438	unimportant	open
+systemd	257.13-1~deb13u1	CVE-2023-31439	unimportant	open
+systemd	257.13-1~deb13u1	CVE-2026-15059	not yet assigned	open
+systemd	257.13-1~deb13u1	CVE-2026-16742	not yet assigned	open
+sysvinit	3.14-4	TEMP-0517018-A83CE6	unimportant	open
+tar	1.35+dfsg-3.1	CVE-2005-2541	unimportant	open
+tar	1.35+dfsg-3.1	CVE-2026-18477	not yet assigned	open
+tar	1.35+dfsg-3.1	CVE-2026-18508	not yet assigned	open
+tar	1.35+dfsg-3.1	CVE-2026-5704	not yet assigned	open
+tar	1.35+dfsg-3.1	TEMP-0290435-0B57B5	unimportant	open
+util-linux	2.41.5-0+deb13u1	CVE-2022-0563	unimportant	open
+util-linux	2.41.5-0+deb13u1	CVE-2026-3184	not yet assigned	open
+util-linux	2.41.5-0+deb13u1	CVE-2026-76642	not yet assigned	open
+util-linux	2.41.5-0+deb13u1	CVE-2026-78408	not yet assigned	open
+util-linux	2.41.5-0+deb13u1	CVE-2026-78409	not yet assigned	open
+util-linux	2.41.5-0+deb13u1	CVE-2026-78410	not yet assigned	open

@@ -1,7 +1,7 @@
 """Read-only projections for the operator panel. No payloads or credentials."""
 from contextlib import closing
 
-VERSION = "0.8.7"
+VERSION = "0.8.8"
 LEDGER = """count(*) calls, coalesce(sum(r.units),0) tokens,
     coalesce(sum(CASE WHEN r.metering='reported' THEN r.units ELSE 0 END),0) reported_tokens,
     coalesce(sum(CASE WHEN r.metering='reserve' THEN r.units ELSE 0 END),0) reserved_tokens,
