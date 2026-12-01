@@ -9,7 +9,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from . import admission, orchestration, providers, engine, trials, modules, factory, spending, router, router_context, selfdev, teams
+from . import admission, api_manager, orchestration, providers, engine, trials, modules, factory, spending, router, router_context, selfdev, teams
 from .curriculum import LESSONS, assignment, exercise, grade, solve
 from .learning import RECENT_MEMORY_POLICY, migrate, context_for, metrics, observations, record_event, comparison
 from .management import Problem, string
@@ -53,8 +53,12 @@ class Academy:
         self.output = integer("ACADEMY_MAX_OUTPUT", 384, 16, 8192)
         self.parallel = integer("ACADEMY_DYNAMIC_PARALLEL",1,1,8)
         self.timeout = integer("ACADEMY_TIMEOUT", 45, 1, 300)
-        self.config = providers.configurations()
-        self.models = providers.registry(self.config)
+        self.registry_lock=threading.RLock()
+        self.legacy_config=providers.configurations()
+        self.registry_state=(self.legacy_config,providers.registry(self.legacy_config))
+        legacy_budget={p["daily_usd_micro"] for p in self.legacy_config.values() if p["enabled"] and p["metered_remote"]}
+        self.farm_money=next(iter(legacy_budget),integer("ACADEMY_FARM_DAILY_USD_MICRO",1000000,1,10**11))
+        self.farm_monthly=integer("ACADEMY_FARM_MONTHLY_USD_MICRO",10000000,1,10**12)
         self.cancel = threading.Event()
         self.route_cancel = threading.Event()
         self.team_cancel = threading.Event()
@@ -66,6 +70,16 @@ class Academy:
             if db.execute("SELECT paused FROM switches").fetchone()[0]:
                 self.cancel.set()
 
+        api_manager.reload(self)
+
+    @property
+    def config(self):
+        return self.registry_state[0]
+
+    @property
+    def models(self):
+        return self.registry_state[1]
+
     def connect(self):
         db = sqlite3.connect(self.path, isolation_level=None)
         db.row_factory = sqlite3.Row
@@ -74,7 +88,7 @@ class Academy:
 
     @contextmanager
     def transaction(self):
-        with closing(self.connect()) as db:
+        with self.registry_lock, closing(self.connect()) as db:
             db.execute("BEGIN IMMEDIATE")
             with db:
                 yield db
@@ -88,6 +102,7 @@ class Academy:
             interrupted = db.execute("""UPDATE runs SET status='interrupted', finished=?, note='Сервер был остановлен. Запрос не повторялся.'
                           WHERE status='running'""", (self.clock().isoformat(),))
 
+            api_manager.recover(db,self)
             selfdev.recover(db,self)
             teams.recover(db,self)
             if interrupted.rowcount:
@@ -134,7 +149,7 @@ class Academy:
                     timeout=min(self.timeout,c.get("timeout",self.timeout)),output=min(self.output,c.get("output",self.output)),
                     cooldown=cooldown[0] if cooldown else None,money_limit=c.get("daily_usd_micro"),
                     money_used=db.execute("SELECT coalesce(sum(cost_micro),0) FROM runs WHERE day=?",(day,)).fetchone()[0])
-        return dict(roles={k: dict(zip(("name","focus","lesson","rule"), v)) for k,v in LESSONS.items()}, models=self.models,
+        return dict(provider_manager=api_manager.summary(self),roles={k: dict(zip(("name","focus","lesson","rule"), v)) for k,v in LESSONS.items()}, models=self.models,
                     runs=runs, skills=skills, counts=counts, programs=programs, memory=memory, competencies=competencies,
                     events=events, paused=paused, development=development, teams=team_directory, workspaces=workspace_directory,
                     storage_limits=dict(file=self.storage.file_limit,count=self.storage.count_limit,workspace=self.storage.workspace_limit), tools=tools, source_proposals=suggestions, series=series, examples=examples, modules={r:modules.catalog(r) for r in LESSONS}, comparisons=pairs, limits=limits, budget=dict(used=usage, limit=self.daily, output=self.output, timeout=self.timeout, timezone=str(self.zone)))
@@ -156,7 +171,7 @@ class Academy:
                 result.update(payload={},answer=None,expected=None,note="Закрытое контрольное задание.")
             return result
 
-    def run(self, req, *, routed=None, team=None):
+    def run(self, req, *, routed=None, team=None, diagnostic=None):
         trial=None
         if req.get("slot") is not None:
             if set(req)-{"id","slot"}:
@@ -165,8 +180,9 @@ class Academy:
                 trial=trials.slot(read,req["slot"])
             req=dict(req,role=trial["role"],mode="trial",model=trial["model"],project=trial["project"],
                      module=trial["module"],level=trial["level"],job_role="executor")
+        configs,models=self.registry_state
         role, mode, model = (req.get(k) for k in ("role","mode","model"))
-        if not all(isinstance(x,str) for x in (role, mode, model)) or role not in LESSONS or mode not in ("practice","exam","baseline","followup","diagnostic","trial","factory_design","routed","selfdev","team","workspace_plan","dynamic") or model not in self.models:
+        if not all(isinstance(x,str) for x in (role, mode, model)) or role not in LESSONS or mode not in ("practice","exam","baseline","followup","diagnostic","trial","factory_design","routed","selfdev","team","workspace_plan","dynamic") or model not in models:
             raise Problem("Проверьте роль, режим занятия и модель.")
         if (mode=="routed")!=(routed is not None):
             raise Problem("Используйте маршрут задачи для управляемого запуска.")
@@ -174,14 +190,14 @@ class Academy:
             raise Problem("Запускайте модель из графа команды.")
         module=req.get("module","base")
         job_role=req.get("job_role","executor")
-        if not isinstance(module,str) or module not in modules.catalog(role) or job_role not in self.models[model]["model_roles"] or (mode=="trial" and trial is None):
+        if not isinstance(module,str) or module not in modules.catalog(role) or job_role not in models[model]["model_roles"] or (mode=="trial" and trial is None):
             raise Problem("Проверьте модуль и роль модели.")
         try:
             key = str(uuid.UUID(str(req.get("id"))))
         except ValueError:
             raise Problem("Требуется идентификатор запуска UUID.") from None
-        label = self.models[model]["label"]
-        config = self.config.get(model,{})
+        label=models[model]["label"]
+        config=configs.get(model,{})
         source = config.get("source","simulator")
         project = string(req.get("project","AI Academy"),100)
         signature = json.dumps({k:req.get(k) for k in ("level","retry_of","baseline","project","skill_id")},sort_keys=True)
@@ -206,6 +222,8 @@ class Academy:
             signature=json.dumps([signature,requested_tool])
         if routed is not None:
             signature=json.dumps([signature,routed,req["position"]])
+        if diagnostic is not None:
+            signature=json.dumps([signature,"diagnostic-plan",diagnostic])
         if team is not None:
             signature=json.dumps([signature,team])
         env=trials.environment(self,model)
@@ -221,6 +239,13 @@ class Academy:
                 if tuple(prior)[:3] != (role,mode,source) or (prior["request_key"] and prior["request_key"] != signature):
                     raise Problem("Идентификатор уже относится к другому занятию.",409)
                 return {"id":key,"status":prior["status"]}
+            if diagnostic is not None and (mode!="diagnostic" or api_manager.encode(trials.environment(self,model))!=diagnostic):
+                raise Problem("Профиль изменился. Подготовьте новый план диагностики.",409)
+            if config.get("managed"):
+                if self.config.get(model) is not config:
+                    raise Problem("Профиль обновился. Подтвердите новый запрос.",409)
+                api_manager.require(db,model,config)
+                stop_signal=api_manager.Stop(self,model,config,stop_signal)
             if mode!="dynamic":
                 admission.require(db,self,mode,model)
             if db.execute("SELECT 1 FROM selfdev_jobs WHERE stage='checking'").fetchone():
@@ -387,6 +412,8 @@ class Academy:
             if units and per_used+units>config.get("daily",self.daily):
                 raise Problem("Недостаточный остаток бюджета выбранного API.",409)
             cost=spending.reserve(db,config,day,max(0,units-output),output,source=source)
+            if config.get("managed"):
+                api_manager.reserve(db,self,config,model,project,day,units,cost)
             if route_plan:
                 tally=router.totals(router.history(db,route_task))
                 if tally["tokens"]+units>route_task["max_tokens"] or tally["cost_micro"]+cost>route_task["max_cost"]:
@@ -414,12 +441,14 @@ class Academy:
             if mode=="dynamic":
                 db.execute("INSERT INTO model_leases VALUES(?,?,?)",(key,team[0],json.dumps(team_node["lineage"])))
                 db.execute("UPDATE dynamic_previews SET used=? WHERE id=?",(start.isoformat(),key))
+            if config.get("managed"):
+                api_manager.record(db,config,key,model,project,day,units,cost)
             if config.get("interval"):
                 interval_until=start+timedelta(seconds=config["interval"])
                 db.execute("INSERT OR REPLACE INTO cooldowns VALUES(?,?)",(model,interval_until.isoformat()))
-                if route_plan or team_plan:
+                if route_plan or team_plan or config.get("managed"):
                     router.defer_provider(db,router.group(config,model),interval_until)
-                    if mode=="dynamic":
+                    if mode=="dynamic" or config.get("managed"):
                         for bucket in (config.get("endpoint_group"),admission.credential_scope(config)):
                             if bucket:
                                 router.defer_provider(db,bucket,interval_until)
@@ -428,6 +457,7 @@ class Academy:
             record_event(db,start,"start",f"{role} · {mode} · {key}")
         began = time.monotonic()
         cooldown = 0
+        protocol_error=None
         http_status=None
         measured = None
 
@@ -462,10 +492,12 @@ class Academy:
             status,note="error",str(exc)
             if exc.status in (429,503):
                 cooldown = exc.delay
+        except providers.ProtocolError as exc:
+            status,note,protocol_error="error",str(exc),exc.code
         except RuntimeError as exc:
             status,note = "error", str(exc)
         with self.transaction() as db:
-            stopped=stop_signal.is_set(db) if mode=="dynamic" else stop_signal.is_set()
+            stopped=stop_signal.is_set(db) if mode=="dynamic" or config.get("managed") else stop_signal.is_set()
             if stopped:
                 status,note,measured="stopped","Остановлено оператором.",None
             if cooldown:
@@ -475,9 +507,9 @@ class Academy:
                     DO UPDATE SET until_at=max(until_at,excluded.until_at)""",(model,until.isoformat()))
                 if http_status in (429,503):
                     router.defer_provider(db,router.group(config,model),until)
-                    if mode=="dynamic" and admission.credential_scope(config):
+                    if (mode=="dynamic" or config.get("managed")) and admission.credential_scope(config):
                         router.defer_provider(db,admission.credential_scope(config),until)
-                    if (http_status==429 or mode=="dynamic") and config.get("endpoint_group"):
+                    if (http_status==429 or mode=="dynamic" or config.get("managed")) and config.get("endpoint_group"):
                         router.defer_provider(db,config["endpoint_group"],until)
             if design_row:
                 selfdev.save_candidate(db,self,design_row,candidate if status=="passed" else None,key,role,note)
@@ -495,6 +527,8 @@ class Academy:
             if status=="failed" and failure is None:
                 failure="method"
             db.execute("UPDATE runs SET issue=? WHERE id=?",(failure,key))
+            if config.get("managed"):
+                api_manager.outcome(db,self,config,key,status,http_status,protocol_error,time.monotonic()-began)
             if team_plan:
                 teams.model_outcome(db,self,team[0],team[1],key)
             completed=db.execute("SELECT * FROM runs WHERE id=?",(key,)).fetchone()

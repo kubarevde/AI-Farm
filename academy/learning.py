@@ -6,9 +6,9 @@ from .memory_search import RECENT as RECENT_MEMORY_POLICY, search
 
 def migrate(db, storage):
     version = db.execute("PRAGMA user_version").fetchone()[0]
-    if version > 11:
+    if version > 12:
         raise ValueError("База создана более новой версией AI Academy.")
-    if version == 11:
+    if version == 12:
         return
     if version < 2:
         migrate_v2(db)
@@ -35,8 +35,11 @@ def migrate(db, storage):
     if version < 10:
         from . import bundle_control
         bundle_control.migrate(db)
-    from . import orchestration
-    orchestration.migrate(db)
+    if version < 11:
+        from . import orchestration
+        orchestration.migrate(db)
+    from . import api_manager
+    api_manager.migrate(db)
 
 
 def migrate_v2(db):

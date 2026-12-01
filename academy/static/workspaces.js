@@ -100,7 +100,10 @@ async function openWorkspace(id){
       ${n.ready&&n.kind==="workspace_plan"&&n.model?btn("ws_model_plan","Запросить план у "+n.model,n.id):""}
       ${n.ready&&!isDynamic&&!["workspace_plan","bundle_config","bundle_review","bundle_accept"].includes(n.kind)?btn("ws_step","Выполнить этап",n.id):""}
       ${isDynamic&&n.ready&&n.kind==="dynamic_local"?btn("ws_dyn_step","Выполнить этап",n.id):""}
-      ${isDynamic&&n.ready&&n.options?.length?btn("ws_dyn_preview","Просмотреть запрос",n.id):""}
+      ${isDynamic&&n.ready&&n.options?.length?`<select aria-label="Исполнитель ${esc(n.id)}" data-provider-node="${esc(n.id)}">
+        ${n.options.map(([name,reason])=>`<option value="${esc(name)}">${esc(state.models[name]?.label||name)} · ${esc(reason)}</option>`).join("")}
+        </select>${btn("ws_dyn_preview","Просмотреть запрос",n.id)}`:""}
+      ${isDynamic&&n.excluded? `<details><summary>Исключённые профили</summary><pre>${esc(JSON.stringify(n.excluded,null,2))}</pre></details>`:""}
       ${isBundle&&w.bundle&&n.status==="pending"&&!["review","propose","accept"].includes(n.id)?btn("ws_bundle_cancel","Отменить этап",n.id):""}
       ${isBundle&&w.bundle&&(["failed","cancelled"].includes(n.status)||n.id==="verify"&&n.status==="done")&&w.status!=="done"?
         btn("ws_bundle_retry","Повторить этап",n.id):""}
@@ -119,7 +122,7 @@ async function openWorkspace(id){
 async function workspaceAction(op,id){
   if(op==="ws_open")return openWorkspace(id);
   if(op==="ws_new"){
-    const models={"":"Программный план",...Object.fromEntries(Object.entries(state.models)
+    const models={"":"Программный план","__auto":"Автоматически из реестра",...Object.fromEntries(Object.entries(state.models)
       .filter(([k,m])=>m.enabled&&m.model_roles.includes("orchestrator")&&(k==="simulator"||m.scenarios?.some(s=>["workspace","orchestration"].includes(s))))
       .map(([k,m])=>[k,m.label]))};
     return editor(op,formField("Поручение",'<textarea name="goal" maxlength="2400" required></textarea>')+
@@ -127,6 +130,7 @@ async function workspaceAction(op,id){
       formField("Требования",'<textarea name="requirements" maxlength="1200" required>Проверить итог и приложить отчёт.</textarea>')+
       formField("Лимит времени, секунд",'<input type="number" name="max_seconds" min="10" max="3600" value="1800" required>')+
       formField("Профиль для предложения плана",`<select name="model">${options(models,"")}</select>`)+
+      formField("Приоритет маршрутизации",`<select name="routing">${options({balanced:"Сбалансированный",quality:"Качество",cost:"Стоимость",speed:"Скорость",manual:"Ручной"},"balanced")}</select>`)+
       formField("Разрешить исследовательскую маршрутизацию",'<input type="checkbox" name="explore" value="yes">')+
       formField("Лимит планирования, микродолл.",'<input type="number" name="max_cost_micro" min="0" max="1000000000" value="0" required>')+
       formField("Параллельность динамического графа",'<input type="number" name="max_parallel" min="1" max="8" value="1" required>')+
@@ -218,7 +222,7 @@ async function workspaceAction(op,id){
     if(op==="ws_dyn_preview"){
       req.run=newRunId();
       req.version=w.dynamic?.version||0;
-      req.model=w.nodes.find(n=>n.id===id).options[0][0];
+      req.model=document.querySelector(`[data-provider-node="${id}"]`)?.value||w.nodes.find(n=>n.id===id).options[0][0];
       const preview=await factoryRequest("/api/workspaces/dynamic-preview",req);
       dynamicRequest={...req,...preview,granted:false};
     }else if(op==="ws_dyn_consent"||op==="ws_dyn_send"){
@@ -244,7 +248,7 @@ async function workspaceSubmit(op,params){
   if(op==="ws_new"){
     await factoryRequest("/api/workspaces",{id:params.id,goal:params.goal,requirements:params.requirements,
       project:params.project,max_seconds:Number(params.max_seconds),max_bytes:Number(params.max_mib)*1048576,
-      workflow:params.workflow,explore:params.explore==="yes",max_parallel:Number(params.max_parallel),models:params.workflow!=="bundle"&&params.model?[params.model]:[],max_cost_micro:Number(params.max_cost_micro)});
+      workflow:params.workflow,explore:params.explore==="yes",routing:params.routing,auto_models:params.workflow==="dynamic"&&params.model==="__auto",max_parallel:Number(params.max_parallel),models:params.workflow!=="bundle"&&params.model&&params.model!=="__auto"?[params.model]:[],max_cost_micro:Number(params.max_cost_micro)});
     await refresh();
     return;
   }

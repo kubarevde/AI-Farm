@@ -5,7 +5,7 @@ from hashlib import sha256
 import json
 from time import monotonic
 
-from . import providers, router, router_context, teams, trials
+from . import api_manager, providers, router, router_context, spending, teams, trials
 from .dynamic_plan import OPS, compile_graph
 from .management import Problem
 from .storage import MIB
@@ -184,10 +184,14 @@ def options(db,academy,row,node):
     if escalations>=2:
         return []
     spec=row["spec"]
-    for model in spec["models"]:
+    pool=spec["models"]
+    if spec.get("auto_models"):
+        pool=[name for name,c in academy.config.items() if c.get("managed")]
+    routing=spec.get("routing","balanced")
+    for model in pool:
         meta=academy.models[model]
         conf=academy.config.get(model,{})
-        if not meta["enabled"] or job_role(node) not in meta["model_roles"]:
+        if not meta["enabled"] or job_role(node) not in meta["model_roles"] or not api_manager.usable(db,model,conf):
             continue
         if model!="simulator":
             local=academy.clock().astimezone(academy.zone)
@@ -200,6 +204,7 @@ def options(db,academy,row,node):
             before,after=old.get("capacity_rank"),conf.get("capacity_rank")
             if before is None or after is None or after<=before or router.group(conf,model)==last["provider"]:
                 continue
+        proof={}
         if model=="simulator":
             rank=0
             reason="simulator"
@@ -212,7 +217,18 @@ def options(db,academy,row,node):
                 rank,reason=1,"operator_allowed_exploration"
             else:
                 continue
-        options.append(((rank,conf.get("cost_rank",10001),conf.get("priority",100),model),reason))
+        price=conf.get("cost_rank",10001)
+        if conf.get("managed") and conf.get("metered_remote"):
+            price=conf["input_usd_micro_per_million"]+conf["output_usd_micro_per_million"]
+        latency=proof.get("seconds")
+        if latency is None and conf.get("managed"):
+            latency=db.execute("SELECT avg(elapsed) FROM api_usage WHERE model=? AND outcome='working'",(model,)).fetchone()[0]
+        seconds=latency if latency is not None else float("inf")
+        quality=(-int(proof.get("passed",0)),-int(bool(proof.get("exam"))))
+        order={"quality":(*quality,price,seconds),"speed":(seconds,price,*quality),
+               "cost":(price,seconds,*quality),"manual":(0,0,0,0),"balanced":(price,*quality,seconds)}
+        options.append(((rank,*order[routing],conf.get("priority",100),model),
+                        reason+(" · "+routing if spec.get("auto_models") else "")))
     return [(sort[-1],reason) for sort,reason in sorted(options)]
 
 
@@ -275,11 +291,17 @@ def make_request(db,academy,row,node,graph,model):
         raise Problem("Запрос не помещается в контекст профиля.",409)
     if reserve+used["tokens"]>spec["max_tokens"] or used["calls"]>=spec["max_calls"]:
         raise Problem("Бюджет исполнителя исчерпан.",409)
+    if config.get("managed"):
+        day=academy.clock().astimezone(academy.zone).date().isoformat()
+        cost=spending.reserve(db,config,day,max(0,reserve-output),output,source=config["source"])
+        if cost+used["cost_micro"]>spec["max_cost"]:
+            raise Problem("Денежный бюджет поручения недостаточен.",409)
+        api_manager.reserve(db,academy,config,model,spec["project"],day,reserve,cost)
     env=trials.environment(academy,model)
     identity={"task":row["id"],"node":node["id"],"profile":model,"destination":address,
               "environment":env,"sha256":sha256(body).hexdigest(),
               "account_key_ref":sha256((config.get("key_file") or "").encode()).hexdigest(),
-              "policy":{k:config.get(k) for k in ("provider","context","daily","daily_usd_micro",
+              "policy":{k:config.get(k) for k in ("provider","provider_rev","billing","context","daily","daily_usd_micro",
                         "profile_daily_usd_micro","input_usd_micro_per_million","output_usd_micro_per_million","hours","parallel")}}
     return {"messages":messages,"wire":body.decode(),"identity":identity,"fixture":fixture,
             "model":model,"reason":allowed[model],"memory":memory,"citations":materials,"skill":skill}
@@ -389,7 +411,7 @@ def normalize_ready(db,academy,row):
 
 
 def outcome(db,academy,row,node,run):
-    record=db.execute("SELECT id,status,http_status,answer FROM runs WHERE id=?",(run,)).fetchone()
+    record=db.execute("SELECT id,status,http_status,answer,model FROM runs WHERE id=?",(run,)).fetchone()
     status=record["status"]
     if status=="passed":
         try:
@@ -410,7 +432,7 @@ def outcome(db,academy,row,node,run):
             teams.acknowledge(db,academy,row,node,result,"failed")
         else:
             teams.acknowledge(db,academy,row,node,result)
-    elif status=="error" and record["http_status"] in (502,503,504) and not teams.stopped(row,node):
+    elif status=="error" and record["http_status"] in (502,503,504) and not (record["http_status"]==504 and academy.config.get(record["model"],{}).get("managed")) and not teams.stopped(row,node):
         teams.acknowledge(db,academy,row,node,{"reason":"Технический отказ. Допустима ручная эскалация по политике."},"pending")
     else:
         if record["http_status"]==429:

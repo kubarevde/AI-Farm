@@ -1,10 +1,13 @@
 services:
   academy:
     build: .
-    image: ai-academy:0.8.4
+    image: ai-academy:0.8.5
     ports:
       - "127.0.0.1:${ACADEMY_PORT:-8765}:8765"
     environment:
+      ACADEMY_SECRETS_DIR: /secrets
+      ACADEMY_FARM_DAILY_USD_MICRO: ${ACADEMY_FARM_DAILY_USD_MICRO:-1000000}
+      ACADEMY_FARM_MONTHLY_USD_MICRO: ${ACADEMY_FARM_MONTHLY_USD_MICRO:-10000000}
       ACADEMY_DYNAMIC_PARALLEL: ${ACADEMY_DYNAMIC_PARALLEL:-1}
       ACADEMY_REQUIRE_AUTH: ${ACADEMY_REQUIRE_AUTH:-1}
       ACADEMY_STORAGE_FILE_MIB: ${ACADEMY_STORAGE_FILE_MIB:-16}
@@ -29,6 +32,7 @@ services:
       ACADEMY_OUTPUT_USD_MICRO_PER_MILLION: ${ACADEMY_OUTPUT_USD_MICRO_PER_MILLION:-}
     volumes:
       - academy-data:/data
+      - academy-secrets:/secrets
     restart: unless-stopped
     read_only: true
     mem_limit: 512m
@@ -43,3 +47,4 @@ services:
       retries: 3
 volumes:
   academy-data:
+  academy-secrets:
