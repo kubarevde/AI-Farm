@@ -112,7 +112,7 @@ def find(db,key):
 
 def nodes(db,key):
     return {r["id"]:json.loads(r["plan"])|{"status":r["status"],"result":json.loads(r["result"]) if r["result"] else None}
-            for r in db.execute("SELECT * FROM team_nodes WHERE team=? ORDER BY rowid",(key,))}
+            for r in db.execute("SELECT * FROM team_nodes WHERE team=? ORDER BY coalesce(json_extract(plan,'$.ordinal'),rowid)",(key,))}
 
 
 def attempts(db,key):
@@ -127,7 +127,7 @@ def totals(rows):
 
 
 def stopped(row,node):
-    return bool(row["stopped"] or row["stop_group"]==node["group"])
+    return bool(row["stopped"] or row["stop_group"] in node.get("lineage",[node["group"]]))
 
 
 def ready(academy,row,node,graph):
@@ -135,7 +135,9 @@ def ready(academy,row,node,graph):
         return False
     if academy.clock()>=datetime.fromisoformat(row["deadline"]):
         return False
-    return all(graph[n]["status"]=="done" for n in node["needs"])
+    conditions=node.get("condition")
+    return all(graph[n]["status"] in ("done","skipped") for n in node["needs"]) and (
+        conditions is None or graph[conditions["node"]]["result"].get("passed")==conditions["passed"])
 
 
 def choose(academy,db,row,node,spend,rows):
@@ -225,6 +227,10 @@ def model_outcome(db,academy,team_id,node_id,key):
     row=find(db,team_id)
     node=nodes(db,team_id)[node_id]
     r=db.execute("SELECT status,http_status,answer,metrics FROM runs WHERE id=?",(key,)).fetchone()
+    if node["kind"] in ("dynamic_propose","dynamic_infer"):
+        from . import orchestration
+        orchestration.outcome(db,academy,row,node,key)
+        return
     if node["kind"]=="workspace_plan":
         from . import workspaces
         workspaces.model_outcome(db,academy,row,node,r)
@@ -296,7 +302,7 @@ def status(academy,row,graph):
     if row["stopped"]:
         return "stopped"
     tail=list(graph.values())[-1]
-    if tail["status"] in TERMINAL:
+    if tail["status"] in TERMINAL and tail["kind"]!="dynamic_propose":
         return tail["status"]
     if academy.clock()>=datetime.fromisoformat(row["deadline"]):
         return "expired"
@@ -427,7 +433,7 @@ def stop(academy,req):
     with academy.transaction() as db:
         row=find(db,req.get("id"))
         graph=nodes(db,row["id"])
-        if group is not None and group not in {n["group"] for n in graph.values()}:
+        if group is not None and group not in {g for n in graph.values() for g in n.get("lineage",[n["group"]])}:
             raise Problem("Неизвестная подкоманда.")
         if status(academy,row,graph) in ("done","failed","stopped","cancelled"):
             raise Problem("Команда завершена.",409)
@@ -439,7 +445,7 @@ def stop(academy,req):
             row["stop_group"]=group
         db.execute("UPDATE teams SET stopped=?,stop_group=?,revision=revision+1 WHERE id=?",
                    (row["stopped"],row["stop_group"],row["id"]))
-        if any(n["status"]=="running" and stopped(row,n) for n in graph.values()):
+        if row["spec"].get("workflow")!="dynamic" and any(n["status"]=="running" and stopped(row,n) for n in graph.values()):
             academy.team_cancel.set()
         cancel_descendants(db,academy,row)
         event(db,academy,row["id"],"stop",group or "Вся команда")
@@ -512,11 +518,13 @@ def directory(db,now,workspace=False):
     return [dict(r) for r in db.execute("""SELECT id,created,revision,arm,suite,memory_id,
         CASE WHEN EXISTS(SELECT 1 FROM team_nodes WHERE team=teams.id AND status='running') THEN 'running'
              WHEN stopped=1 THEN 'stopped'
-             WHEN final_status IN ('done','failed','cancelled') THEN final_status
+             WHEN final_status IN ('done','failed','cancelled') AND NOT (
+               coalesce(json_extract(spec,'$.workflow'),'')='dynamic' AND NOT EXISTS(
+                 SELECT 1 FROM dynamic_plans WHERE task=teams.id AND approved IS NOT NULL)) THEN final_status
              WHEN deadline<=? THEN 'expired' ELSE 'waiting' END status,
         json_extract(spec,'$.strategy') strategy,json_extract(spec,'$.project') project,json_extract(spec,'$.goal') goal
         FROM (SELECT teams.*,
-          (SELECT status FROM team_nodes WHERE team=teams.id ORDER BY rowid DESC LIMIT 1) final_status
+          (SELECT status FROM team_nodes WHERE team=teams.id ORDER BY coalesce(json_extract(plan,'$.ordinal'),rowid) DESC LIMIT 1) final_status
           FROM teams WHERE (json_extract(spec,'$.strategy')='workspace')=?
           ORDER BY rowid DESC LIMIT 80) teams""",(now.isoformat(),workspace))]
 

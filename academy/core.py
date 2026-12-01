@@ -9,7 +9,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from . import providers, engine, trials, modules, factory, spending, router, router_context, selfdev, teams
+from . import admission, orchestration, providers, engine, trials, modules, factory, spending, router, router_context, selfdev, teams
 from .curriculum import LESSONS, assignment, exercise, grade, solve
 from .learning import RECENT_MEMORY_POLICY, migrate, context_for, metrics, observations, record_event, comparison
 from .management import Problem, string
@@ -22,7 +22,6 @@ CREATE TABLE IF NOT EXISTS runs (
  status TEXT NOT NULL, units INTEGER NOT NULL, metering TEXT NOT NULL,
  skill_used INTEGER, payload TEXT NOT NULL, answer TEXT, note TEXT, finished TEXT
 );
-CREATE UNIQUE INDEX IF NOT EXISTS single_run ON runs(status) WHERE status='running';
 CREATE TABLE IF NOT EXISTS skills (
  id INTEGER PRIMARY KEY, role TEXT NOT NULL, source TEXT NOT NULL, label TEXT NOT NULL,
  version INTEGER NOT NULL, method TEXT NOT NULL, created_run TEXT NOT NULL REFERENCES runs(id),
@@ -52,6 +51,7 @@ class Academy:
         self.zone = ZoneInfo(os.getenv("ACADEMY_TZ", "Asia/Novosibirsk"))
         self.daily = integer("ACADEMY_DAILY_TOKENS", 16000, 1, 100000000)
         self.output = integer("ACADEMY_MAX_OUTPUT", 384, 16, 8192)
+        self.parallel = integer("ACADEMY_DYNAMIC_PARALLEL",1,1,8)
         self.timeout = integer("ACADEMY_TIMEOUT", 45, 1, 300)
         self.config = providers.configurations()
         self.models = providers.registry(self.config)
@@ -147,11 +147,11 @@ class Academy:
             result = dict(r)
             result["payload"] = json.loads(result["payload"])
             result["answer"] = json.loads(result["answer"]) if result["answer"] else None
-            result["assignment"] = factory.SPEC if result["mode"]=="factory_design" else selfdev.SPEC if result["mode"]=="selfdev" else assignment(result["role"],result["payload"])
+            result["assignment"] = factory.SPEC if result["mode"]=="factory_design" else selfdev.SPEC if result["mode"]=="selfdev" else "Динамическое поручение" if result["mode"]=="dynamic" else assignment(result["role"],result["payload"])
             result["context"] = json.loads(result["context"])
             result["metrics"] = json.loads(result["metrics"]) if result["metrics"] else None
-            result["expected"] = solve(result["role"], result["payload"]) if result["mode"] not in ("factory_design","selfdev","workspace_plan") else None
-            if result["mode"] in ("trial","routed","team","workspace_plan"):
+            result["expected"] = solve(result["role"], result["payload"]) if result["mode"] not in ("factory_design","selfdev","workspace_plan","dynamic") else None
+            if result["mode"] in ("trial","routed","team","workspace_plan","dynamic"):
                 # Оператор видит оценки. Материалы закрытой серии остаются в локальном аудите.
                 result.update(payload={},answer=None,expected=None,note="Закрытое контрольное задание.")
             return result
@@ -166,11 +166,11 @@ class Academy:
             req=dict(req,role=trial["role"],mode="trial",model=trial["model"],project=trial["project"],
                      module=trial["module"],level=trial["level"],job_role="executor")
         role, mode, model = (req.get(k) for k in ("role","mode","model"))
-        if not all(isinstance(x,str) for x in (role, mode, model)) or role not in LESSONS or mode not in ("practice","exam","baseline","followup","diagnostic","trial","factory_design","routed","selfdev","team","workspace_plan") or model not in self.models:
+        if not all(isinstance(x,str) for x in (role, mode, model)) or role not in LESSONS or mode not in ("practice","exam","baseline","followup","diagnostic","trial","factory_design","routed","selfdev","team","workspace_plan","dynamic") or model not in self.models:
             raise Problem("Проверьте роль, режим занятия и модель.")
         if (mode=="routed")!=(routed is not None):
             raise Problem("Используйте маршрут задачи для управляемого запуска.")
-        if mode in ("team","workspace_plan") and team is None:
+        if mode in ("team","workspace_plan","dynamic") and team is None:
             raise Problem("Запускайте модель из графа команды.")
         module=req.get("module","base")
         job_role=req.get("job_role","executor")
@@ -210,7 +210,10 @@ class Academy:
             signature=json.dumps([signature,team])
         env=trials.environment(self,model)
         stop_signal=router.Stops(self.cancel,self.route_cancel) if routed is not None else self.cancel
-        if team:
+        if mode=="dynamic":
+            signature=json.dumps([signature,model])
+            stop_signal=orchestration.Stop(self,*team[:2])
+        elif team:
             stop_signal=router.Stops(self.cancel,self.team_cancel)
         with self.transaction() as db:
             prior = db.execute("SELECT role,mode,source,status,request_key FROM runs WHERE id=?", (key,)).fetchone()
@@ -218,19 +221,22 @@ class Academy:
                 if tuple(prior)[:3] != (role,mode,source) or (prior["request_key"] and prior["request_key"] != signature):
                     raise Problem("Идентификатор уже относится к другому занятию.",409)
                 return {"id":key,"status":prior["status"]}
-            if db.execute("SELECT 1 FROM runs WHERE status='running'").fetchone():
-                raise Problem("Другое занятие ещё выполняется.",409)
+            if mode!="dynamic":
+                admission.require(db,self,mode,model)
             if db.execute("SELECT 1 FROM selfdev_jobs WHERE stage='checking'").fetchone():
                 raise Problem("Выполняется проверка Self-Development.",409)
             if db.execute("SELECT paused FROM switches").fetchone()[0]:
                 raise Problem("Запуски остановлены оператором.",409)
             if not self.models[model]["enabled"]:
                 raise Problem("Для удалённого API требуется подтверждение в конфигурации.",403)
-            scenario="workspace" if mode=="workspace_plan" else "selfdev" if job_id else "team" if team else "router" if routed is not None else "factory" if need is not None else "academy"
+            scenario="orchestration" if mode=="dynamic" else "workspace" if mode=="workspace_plan" else "selfdev" if job_id else "team" if team else "router" if routed is not None else "factory" if need is not None else "academy"
             if model!="simulator" and scenario not in config["scenarios"]:
                 raise Problem("Сценарий не разрешён в профиле API.",403)
             team_plan=None
-            if team:
+            if mode=="dynamic":
+                team_row,team_node,team_plan,team_spend=orchestration.authorize(db,self,team,model,key)
+                admission.require(db,self,mode,model,team_row,team_node)
+            elif team:
                 team_row,team_node,team_plan,team_spend=teams.plan_model(self,db,*team,model)
                 self.team_cancel.clear()
             route_plan=None
@@ -270,7 +276,7 @@ class Academy:
                 if not skill:
                     raise Problem("Для экзамена нужен новый черновик с практики этого уровня.",409)
             memory = context_for(db,role,project)
-            data = exercise(role,mode!="practice",level=level,holdout=mode!="practice",module=module)
+            data = {} if mode=="dynamic" else exercise(role,mode!="practice",level=level,holdout=mode!="practice",module=module)
             controls = {"output": output, "timeout": timeout, "grader": "ids/v1", "generator": "academy/3"}
 
             controls.update(environment=env,module=module)
@@ -321,7 +327,7 @@ class Academy:
                 timeout=min(timeout,remaining)
                 if timeout<=0:
                     raise Problem("Срок задачи истёк.",409)
-            expected=json.loads(trial["expected"]) if trial is not None and trial["expected"] is not None else solve(role,data)
+            expected=json.loads(trial["expected"]) if trial is not None and trial["expected"] is not None else [] if mode=="dynamic" else solve(role,data)
             tool_seconds=0
             if tool:
                 tool_started=time.monotonic()
@@ -335,7 +341,14 @@ class Academy:
                     correction=engine.REMEDY.get(recent["issue"])
                     data=engine.remedial(role,module,level,recent["issue"],data)
                     expected=solve(role,data)
-            messages = providers.messages(role,data,skill["method"] if skill else None,memory,correction,program["goal"] if program and mode=="practice" else None,job_role)
+            messages = None if mode=="dynamic" else providers.messages(role,data,skill["method"] if skill else None,memory,correction,program["goal"] if program and mode=="practice" else None,job_role)
+            if mode=="dynamic":
+                messages=team_plan["messages"]
+                data={"task":team[0],"node":team[1],"version":team[2],"wire_sha256":team_plan["identity"]["sha256"]}
+                skill,memory=team_plan["skill"],team_plan["memory"]
+                controls["grader"]="dynamic-typed/v1"
+                controls["wire_sha256"]=data["wire_sha256"]
+                controls["routing"]=team_plan["reason"]
             if route_plan:
                 messages=providers.messages(role,data,skill["method"] if skill else None,memory,correction,route_task["goal"])
             if team_plan and mode=="team":
@@ -360,10 +373,10 @@ class Academy:
                 data={"selfdev_job":job_id}
                 skill=None
             controls["memory_policy"] = (
-                router_context.RELEVANCE_POLICY if route_plan or mode=="team" else
+                router_context.RELEVANCE_POLICY if route_plan or mode in ("team","dynamic") else
                 "engineering-recent/v1" if design_row else RECENT_MEMORY_POLICY if memory else "none")
             # Резерв до отправки. При неопределённом результате резерв остаётся списанным.
-            input_bytes=len(json.dumps(messages,ensure_ascii=False).encode())
+            input_bytes=len(team_plan["wire"].encode()) if mode=="dynamic" else len(json.dumps(messages,ensure_ascii=False).encode())
             units = 0 if model == "simulator" else input_bytes + 128 + output
             if units and config.get("context") and units>config["context"]:
                 raise Problem("Резерв запроса не помещается в настроенное контекстное окно.",409)
@@ -386,7 +399,7 @@ class Academy:
             db.execute("""INSERT INTO runs(id,role,mode,model,source,label,day,started,status,units,metering,skill_used,payload)
                         VALUES(?,?,?,?,?,?,?,?,'running',?,?,?,?)""",
                        (key,role,mode,model,source,label,day,start.isoformat(),units,"reserve" if units else "simulated",
-                        skill["version"] if skill else None,json.dumps(data,ensure_ascii=False)))
+                        skill["version"] if skill and mode!="dynamic" else None,json.dumps(data,ensure_ascii=False)))
 
             db.execute("UPDATE runs SET controls=?,project=?,level=?,retry_of=?,baseline=?,context=?,skill_id=?,request_key=? WHERE id=?",
                        (json.dumps(controls),project,level,retry_of,baseline,json.dumps([m["id"] for m in memory]),skill["id"] if skill else None,signature,key))
@@ -398,11 +411,18 @@ class Academy:
                     json.dumps({"timeout":timeout,"output":output,"reserved_tokens":units,"reserved_cost_micro":cost})))
             if team_plan:
                 teams.record_attempt(db,self,team_row,team_node,key,model,input_bytes)
+            if mode=="dynamic":
+                db.execute("INSERT INTO model_leases VALUES(?,?,?)",(key,team[0],json.dumps(team_node["lineage"])))
+                db.execute("UPDATE dynamic_previews SET used=? WHERE id=?",(start.isoformat(),key))
             if config.get("interval"):
                 interval_until=start+timedelta(seconds=config["interval"])
                 db.execute("INSERT OR REPLACE INTO cooldowns VALUES(?,?)",(model,interval_until.isoformat()))
                 if route_plan or team_plan:
                     router.defer_provider(db,router.group(config,model),interval_until)
+                    if mode=="dynamic":
+                        for bucket in (config.get("endpoint_group"),admission.credential_scope(config)):
+                            if bucket:
+                                router.defer_provider(db,bucket,interval_until)
             if design_row:
                 selfdev.event(db,self,job_id,role,"design_started","Запрос проекта · "+key)
             record_event(db,start,"start",f"{role} · {mode} · {key}")
@@ -415,9 +435,9 @@ class Academy:
         answer = None
         usage = None
         try:
-            reply = providers.invoke(dict(model=model, role=role, data=data, messages=messages, output_limit=output, timeout=timeout, config=config, cancel=stop_signal, factory_design=need is not None, workspace_fixture=team_plan["fixture"] if mode=="workspace_plan" else None, selfdev_base=design_row["base"] if design_row and model=="simulator" else None))
+            reply = providers.invoke(dict(model=model, role=role, data=data, messages=messages, output_limit=output, timeout=timeout, config=config, cancel=stop_signal, factory_design=need is not None, workspace_fixture=team_plan["fixture"] if mode in ("workspace_plan","dynamic") else None, wire_hash=team_plan["identity"]["sha256"] if mode=="dynamic" else None, selfdev_base=design_row["base"] if design_row and model=="simulator" else None))
             answer, usage = reply["answer"], reply["usage"]
-            passed,note = grade(expected,answer) if mode!="workspace_plan" else (isinstance(answer,dict),"Предложение модели сохранено для проверки контракта.")
+            passed,note = grade(expected,answer) if mode not in ("workspace_plan","dynamic") else (isinstance(answer,dict),"Предложение модели сохранено для проверки контракта.")
             if design_row:
                 try:
                     candidate=selfdev.proposal(answer)
@@ -436,7 +456,7 @@ class Academy:
                 if not isinstance(method,str) or not 1 <= len(method.strip()) <= 800:
                     passed,note = False,"Для новой версии нужна непустая инструкция длиной до 800 символов."
             status = "passed" if passed else "failed"
-            measured = metrics(expected,answer,tool_seconds+time.monotonic()-began,passed) if need is None and not design_row and mode!="workspace_plan" else None
+            measured = metrics(expected,answer,tool_seconds+time.monotonic()-began,passed) if need is None and not design_row and mode not in ("workspace_plan","dynamic") else None
         except providers.Unavailable as exc:
             http_status=exc.status
             status,note="error",str(exc)
@@ -445,7 +465,8 @@ class Academy:
         except RuntimeError as exc:
             status,note = "error", str(exc)
         with self.transaction() as db:
-            if stop_signal.is_set():
+            stopped=stop_signal.is_set(db) if mode=="dynamic" else stop_signal.is_set()
+            if stopped:
                 status,note,measured="stopped","Остановлено оператором.",None
             if cooldown:
                 # Ограничиваем только представимое значение даты, сохраняя длительные запреты.
@@ -454,7 +475,9 @@ class Academy:
                     DO UPDATE SET until_at=max(until_at,excluded.until_at)""",(model,until.isoformat()))
                 if http_status in (429,503):
                     router.defer_provider(db,router.group(config,model),until)
-                    if http_status==429 and config.get("endpoint_group"):
+                    if mode=="dynamic" and admission.credential_scope(config):
+                        router.defer_provider(db,admission.credential_scope(config),until)
+                    if (http_status==429 or mode=="dynamic") and config.get("endpoint_group"):
                         router.defer_provider(db,config["endpoint_group"],until)
             if design_row:
                 selfdev.save_candidate(db,self,design_row,candidate if status=="passed" else None,key,role,note)
@@ -475,6 +498,7 @@ class Academy:
             if team_plan:
                 teams.model_outcome(db,self,team[0],team[1],key)
             completed=db.execute("SELECT * FROM runs WHERE id=?",(key,)).fetchone()
+            status=completed["status"]
             if status=="failed" and mode=="practice":
                 engine.repeated_error(db,completed)
             engine.record_example(db,completed)

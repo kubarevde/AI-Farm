@@ -1,17 +1,10 @@
 """Context selection for routed tasks. Stable lexical scoring and exact byte budgets."""
 import json
-import re
 
 from .curriculum import LESSONS, assignment, solve
 from . import factory
 
-RELEVANCE_POLICY="verified-lexical/v1"
-
-WORDS=re.compile(r"[^\W\d_]{3,}",re.UNICODE)
-
-
-def words(text):
-    return set(WORDS.findall(text.casefold()))
+from .memory_search import LEXICAL as RELEVANCE_POLICY,search,words
 
 
 def select(db,task,data,expanded=False):
@@ -37,34 +30,9 @@ def select(db,task,data,expanded=False):
     return selected,skill,tool
 
 
-def memory(db,role,project,query,budget,limit):
-    rows=db.execute("""SELECT m.id,m.body,m.category,m.scope,m.version FROM memory m
-        WHERE m.status='verified' AND ((scope='individual' AND owner=?) OR scope='collective' OR (scope='project' AND owner=?))
-        AND NOT EXISTS (SELECT 1 FROM runs r WHERE r.id=m.origin AND r.mode!='practice')
-        AND NOT EXISTS (SELECT 1 FROM memory n WHERE n.family=m.family AND n.version>m.version AND n.status='verified')""",(role,project))
-    ranked=[]
-    for row in rows:
-        tokens=words(row["body"])
-        common=len(query & tokens)
-        if not common:
-            continue
-        score=round(common/(max(1,len(tokens))*max(1,len(query)))**.5,5)
-        ranked.append((score,row["id"],dict(row)))
-    ranked.sort(key=lambda t:(-t[0],t[1]))
-    selected=[]
-    seen=[]
-    for score,_,row in ranked:
-        tokens=words(row["body"])
-        if any(len(tokens & old)*5>=len(tokens | old)*4 for old in seen):
-            continue
-        item=dict(row,relevance=score)
-        if len(json.dumps([*selected,item],ensure_ascii=False).encode())>budget:
-            continue
-        selected.append(item)
-        seen.append(tokens)
-        if len(selected)==limit:
-            break
-    return selected
+def memory(db,role,project,query,budget,limit,*,usage_tiebreak=False):
+    return search(db,role,project,policy=RELEVANCE_POLICY,query=query,budget=budget,limit=limit,
+                  usage_tiebreak=usage_tiebreak)
 
 
 def parts(data,strategy):

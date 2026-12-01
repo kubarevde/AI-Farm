@@ -60,10 +60,18 @@ def create(academy, req):
             "max_bytes":maximum,"models":list(dict.fromkeys(models)),"max_calls":int(bool(models)),
             "max_tokens":tokens,"max_cost":budget}
     workflow=req.get("workflow","single")
-    if workflow not in ("single","bundle") or workflow=="bundle" and models:
+    if workflow not in ("single","bundle","dynamic") or workflow=="bundle" and models:
         raise Problem("Комплект выполняется зарегистрированными локальными инструментами.")
     if workflow=="bundle":
         spec["workflow"]="bundle"
+    if workflow=="dynamic":
+        explore=req.get("explore",False)
+        if type(explore) is not bool:
+            raise Problem("Режим исследования задаётся явно.")
+        spec.update(workflow="dynamic",explore=explore,level=router.limit(req,"level",1,1,3),
+                    max_calls=router.limit(req,"max_calls",4,1,12),
+                    max_parallel=router.limit(req,"max_parallel",1,1,8),
+                    max_depth=router.limit(req,"max_depth",3,1,3))
     graph = compile_plan("workspace", "developer", workflow)
     with academy.transaction() as db:
         current = db.execute("SELECT requirements FROM workspaces WHERE id=?", (key,)).fetchone()
@@ -216,7 +224,7 @@ def suggest(goal, sources):
 
 
 def prepare_plan(db, row, w, req):
-    if bundle_control.is_bundle(row):
+    if row["spec"].get("workflow") in ("dynamic","bundle"):
         raise Problem("Для комплекта используется схема обработки.",409)
     sources=files(db,w["id"],"source")
     options=req.get("parameters",{})
@@ -372,6 +380,8 @@ def claim(academy,key,node_id,revision):
             raise Problem("Этап недоступен или ревизия устарела.",409)
         lease=uuid4().hex
         job=json.loads(w["plan"])
+        if row["spec"].get("workflow")=="dynamic":
+            raise Problem("Используйте API динамических этапов.",409)
         if bundle_control.is_bundle(row):
             job,originals,output,report=bundle_control.job_inputs(db,row,node,w,job,graph)
             teams.acknowledge(db,academy,row,node,{"lease":lease},"running")
@@ -455,7 +465,7 @@ def step(academy,req):
 
 def recover(db,academy):
     pending=db.execute("""SELECT n.team,n.id FROM team_nodes n JOIN workspaces w ON w.id=n.team
-        WHERE n.status='running' AND n.id!='propose'""")
+        WHERE n.status='running' AND n.id!='propose' AND json_extract(n.plan,'$.kind')!='dynamic_infer'""")
     for item in pending.fetchall():
         row=teams.find(db,item["team"])
         node=teams.nodes(db,item["team"])[item["id"]]
@@ -477,7 +487,7 @@ def cleanup(academy,req):
             row=teams.find(db,w["id"])
             graph=teams.nodes(db,w["id"])
             status=teams.status(academy,row,graph)
-            if graph["verify"]["status"]=="done" or status not in ("failed","cancelled","stopped","expired"):
+            if "verify" not in graph or graph["verify"]["status"]=="done" or status not in ("failed","cancelled","stopped","expired"):
                 raise Problem("Очистка черновиков доступна для незавершённых остановленных задач.",409)
             current=bundle_control.find(db,w["id"])
             version=bundle_control.item_version("working",current["version"]) if current else None
@@ -496,7 +506,7 @@ def download(academy,key,fid,*,source=False):
     with closing(academy.connect()) as db:
         w=get(db,key)
         graph=teams.nodes(db,w["id"])
-        if not source and graph["verify"]["status"]!="done":
+        if not source and graph.get("verify",{}).get("status")!="done":
             raise Problem("Файл доступен после независимой проверки.",404)
         item=readable(db,w["id"],fid,("source","bundle_original") if source else ("working","report","archive"))
     with academy.storage.read(item) as stream:
@@ -508,7 +518,7 @@ def report(academy,key):
         db.execute("BEGIN")
         w=get(db,key)
         result=teams.report(academy,w["id"],db=db)
-        verified=next(n for n in result["nodes"] if n["id"]=="verify")["status"]=="done"
+        verified=any(n["id"]=="verify" and n["status"]=="done" for n in result["nodes"])
         current=bundle_control.find(db,key)
         visible=[]
         for item in files(db,key):
@@ -525,8 +535,18 @@ def report(academy,key):
                    "SELECT version,created,approval FROM bundle_plans WHERE workspace=? ORDER BY version DESC",(key,))]}
             proposal=bundle_control.artifacts(db,key,"bundle_proposal",current["version"])
             result["bundle"]["proposal_sha256"]=proposal[0]["sha256"] if proposal else None
-        for node in result["nodes"]:
-            node["ready"]=bool(node["ready"] and (node["kind"]=="workspace_plan" or w["approved"]))
+        if result["spec"].get("workflow")=="dynamic":
+            from . import orchestration
+            row=teams.find(db,key)
+            result["dynamic"]=orchestration.plan_info(db,key)
+            for node in result["nodes"]:
+                enabled=result["dynamic"] is None if node["id"]=="propose" else bool(result["dynamic"] and result["dynamic"]["approved"])
+                node["ready"]=node["ready"] and enabled
+                if node["ready"] and node["kind"] in ("dynamic_propose","dynamic_infer"):
+                    node["options"]=orchestration.options(db,academy,row,node)
+        else:
+            for node in result["nodes"]:
+                node["ready"]=bool(node["ready"] and (node["kind"]=="workspace_plan" or w["approved"]))
     return result
 
 

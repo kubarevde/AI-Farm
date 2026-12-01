@@ -12,7 +12,7 @@ import sys
 from zipfile import ZipFile, ZIP_STORED
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
-from academy import document_bundle
+from academy import document_bundle, stream_documents
 from academy.management import Problem
 from academy.storage import CHUNK, MIB
 from academy.workspace_formats import FILE_LIMIT, describe_docx, name_of
@@ -76,6 +76,25 @@ def read_small(record,handle,limit=FILE_LIMIT):
 
 def execute(packet,spool):
     stage,job=packet["stage"],packet["job"]
+    if job.get("workflow")=="dynamic":
+        with ExitStack() as stack:
+            record=packet["originals"][0]
+            stream=incoming(stack,packet["originals"])[0]
+            source=document_bundle.ref(record)
+            if job["op"]=="checksum":
+                result={"digest":source["sha256"],"source":source}
+            elif job["op"]=="inventory":
+                result=stream_documents.inventory(stream,record["size"])|{"source":source}
+            elif job["op"]=="search_docx":
+                index={"documents":[stream_documents.index_docx(stream,record["size"])|{"source":source}]}
+                hits=document_bundle.fragments(index,job["query"],limit=1800)
+                result={"evidence":[{"text":h["fragment"]["text"],"source":source,
+                    "paragraph":h["fragment"]["paragraph"],"offset":h["fragment"]["offset"]} for h in hits]}
+            elif job["op"]=="read":
+                result={"evidence":[{"text":text(read_small(record,stream))[:1200],"source":source}]}
+            else:
+                raise Problem("Неизвестный зарегистрированный инструмент.")
+            return result,{},None
     if job.get("workflow")=="bundle":
         with ExitStack() as stack:
             groups=[list(zip(packet[k],incoming(stack,packet[k]))) for k in ("originals","working","report")]

@@ -12,7 +12,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, quote, unquote, urlsplit
 
-from . import engine, trials, factory, source_review, router, selfdev, teams, workspaces, bundle_control
+from . import engine, trials, factory, source_review, router, selfdev, teams, workspaces, bundle_control, orchestration
 from .curriculum import LESSONS
 from .management import string
 from .core import Academy, Problem
@@ -37,6 +37,12 @@ WORKSPACE_POST={
     "/api/workspaces/bundle-control":bundle_control.control,
     "/api/workspaces/bundle-accept":bundle_control.accept,
     "/api/workspaces/bundle-consent":bundle_control.consent,
+    "/api/workspaces/dynamic-draft":orchestration.draft,
+    "/api/workspaces/dynamic-approve":orchestration.approve,
+    "/api/workspaces/dynamic-preview":orchestration.preview,
+    "/api/workspaces/dynamic-consent":orchestration.consent,
+    "/api/workspaces/dynamic-send":orchestration.send,
+    "/api/workspaces/dynamic-step":orchestration.local,
 }
 
 

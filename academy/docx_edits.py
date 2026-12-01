@@ -46,8 +46,11 @@ def paragraphs(root):
 
 
 def index(data):
-    parts=document(data)
-    root=tree(parts[MAIN])
+    return index_xml(document(data)[MAIN])
+
+
+def index_xml(data):
+    root=tree(data)
     if root.tag!=W+"document":
         raise Problem("Ожидается основной документ Word.")
     fragments=[]

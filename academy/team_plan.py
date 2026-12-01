@@ -7,6 +7,9 @@ def compile_plan(strategy,role,module):
     def node(key,kind,agent,job,needs=(),part=None,group="main"):
         return dict(id=key,kind=kind,role=agent,specialty=LESSONS[agent][1],job=job,
                     needs=list(needs),part=part,group=group)
+    if strategy=="workspace" and module=="dynamic":
+        from .orchestration import initial
+        return [initial()]
     if strategy=="workspace" and module=="bundle":
         from .bundle_control import CONTRACTS
         roles={"unpack":"developer","registry":"keeper","index":"developer","extract":"planner",

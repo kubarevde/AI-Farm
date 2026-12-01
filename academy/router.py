@@ -35,12 +35,12 @@ def configure(config):
     if not isinstance(name,str) or not re.fullmatch(r"[a-z0-9.:[\]_-]{1,140}",name):
         raise ValueError("Некорректное имя группы провайдера.")
     config["provider"]=name
-    config["endpoint_group"]="endpoint:"+urlsplit(config["url"]).hostname.lower()
+    config["endpoint_group"]="endpoint:"+urlsplit(config["url"]).hostname.casefold().rstrip(".")
     priority=config.setdefault("priority",100)
     if type(priority) is not int or not 0<=priority<=10000:
         raise ValueError("Приоритет профиля должен быть от 0 до 10000.")
     scenarios=config.setdefault("scenarios",["academy","factory"])
-    if not isinstance(scenarios,list) or any(s not in ("academy","factory","router","selfdev","team","workspace") for s in scenarios):
+    if not isinstance(scenarios,list) or any(s not in ("academy","factory","router","selfdev","team","workspace","orchestration") for s in scenarios):
         raise ValueError("Проверьте разрешённые сценарии профиля.")
 
 
@@ -171,9 +171,10 @@ def group(config,model):
 
 
 def pause_at(db,config,model,clock):
+    from .admission import credential_scope
     row=db.execute("""SELECT max(until_at) FROM (
         SELECT until_at FROM cooldowns WHERE provider=? UNION ALL
-        SELECT until_at FROM provider_pauses WHERE provider IN (?,?))""",(model,group(config,model),config.get("endpoint_group",""))).fetchone()
+        SELECT until_at FROM provider_pauses WHERE provider IN (?,?,?))""",(model,group(config,model),config.get("endpoint_group",""),credential_scope(config))).fetchone()
     return row[0] if row[0] and datetime.fromisoformat(row[0])>clock else None
 
 

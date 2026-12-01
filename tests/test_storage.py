@@ -130,7 +130,7 @@ class StorageTests(unittest.TestCase):
 
     def new_legacy(self):
         folder=self.parent/"legacy"
-        with patch("academy.storage.migrate"),patch("academy.bundle_control.migrate"):
+        with patch("academy.storage.migrate"),patch("academy.bundle_control.migrate"),patch("academy.orchestration.migrate"):
             old=Academy(folder)
         key=self.start(old)
         import hashlib
@@ -160,7 +160,7 @@ class StorageTests(unittest.TestCase):
         with workspaces.download(migrated,key,1,source=True) as (_,stream):
             self.assertEqual(stream.read(),b"source")
         with sqlite3.connect(old/"academy.sqlite3") as db:
-            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0],10)
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0],11)
             self.assertEqual(db.execute("SELECT source FROM workspace_files WHERE id=2").fetchone()[0],1)
             self.assertFalse(db.execute("PRAGMA foreign_key_check").fetchall())
         rollback=self.parent/"rollback"
@@ -176,7 +176,7 @@ class StorageTests(unittest.TestCase):
             self.assertEqual(workspaces.step(self.a,self.stage_args(key,stage))["status"],"done")
         snap=self.parent/"live.tar"
         schema,count=storage_admin.backup(self.folder,snap)
-        self.assertEqual((schema,count),(10,4))
+        self.assertEqual((schema,count),(11,4))
         dst=self.parent/"restore"
         self.assertEqual(storage_admin.restore(snap,dst),(schema,count))
         copy=Academy(dst)

@@ -52,12 +52,31 @@ async function bundleView(kind,query="",offset=0){
   result.scrollIntoView({block:"start"});
 }
 
+let dynamicRequest=null;
+function dynamicPanel(w){
+  const plan=w.dynamic;
+  const canEdit=!["running","done","stopped","expired"].includes(w.status);
+  const selected=dynamicRequest?.id===w.id?dynamicRequest:null;
+  const messages=selected?JSON.parse(selected.payload).messages:[];
+  return `<h3>Динамический граф</h3>
+    ${plan?`<p>Версия ${plan.version} · ${plan.approved?"утверждена":"ожидает решения"}</p>
+      <details><summary>Граф и история версий</summary><pre>${esc(JSON.stringify({graph:plan.graph,history:plan.history},null,2))}</pre></details>`:""}
+    ${canEdit?btn("ws_dyn_draft",plan?"Предложить новую версию":"Ввести граф"):""}
+    ${canEdit&&plan&&!plan.approved?btn("ws_dyn_approve","Утвердить версию графа"):""}
+    ${selected?`<h3>Точный запрос</h3><p>${esc(selected.destination)} · ${selected.bytes} байт · ${esc(selected.reason)}</p>
+      <p>SHA-256 ${esc(selected.sha256)}</p>
+      ${messages.map(message=>`<p>${esc(message.role)}</p><pre>${esc(message.content)}</pre>`).join("")}
+      <details><summary>Точные байты JSON</summary><pre>${esc(selected.payload)}</pre></details>
+      ${selected.granted?btn("ws_dyn_send","Отправить согласованный запрос"):btn("ws_dyn_consent","Разрешить показанный запрос")}`:""}`;
+}
+
 async function openWorkspace(id){
   const w=await api("/api/workspaces/"+encodeURIComponent(id));
   currentWorkspace=w;
   const terminal=["done","failed","cancelled","stopped","expired"].includes(w.status);
   const plan=w.plan;
   const isBundle=w.spec.workflow==="bundle";
+  const isDynamic=w.spec.workflow==="dynamic";
   const inputs=w.files.filter(f=>f.kind==="source");
   const results=w.files.filter(f=>["working","report","archive"].includes(f.kind));
   dialog.querySelector("h2").textContent="Рабочее пространство";
@@ -68,21 +87,24 @@ async function openWorkspace(id){
     <h3>Исходные файлы</h3><ul>${inputs.map(f=>`<li>#${f.id} · <a href="/api/workspaces/${w.id}/sources/${f.id}">${esc(f.name)}</a> · ${f.size} байт</li>`).join("")}</ul>
     ${!terminal&&!plan?btn("ws_upload","Загрузить исходники"):""}
     ${isBundle?bundlePanel(w):""}
-    ${!isBundle&&!terminal&&!w.approved?btn("ws_plan",plan?"Изменить предложенный план":"Предложить план"):""}
-    ${plan&&!isBundle?`<h3>План</h3><p>${esc(plan.tool.title)} · ${esc(plan.tool.id)}/${plan.tool.version}
+    ${isDynamic?dynamicPanel(w):""}
+    ${!isBundle&&!isDynamic&&!terminal&&!w.approved?btn("ws_plan",plan?"Изменить предложенный план":"Предложить план"):""}
+    ${plan&&!isBundle&&!isDynamic?`<h3>План</h3><p>${esc(plan.tool.title)} · ${esc(plan.tool.id)}/${plan.tool.version}
       ${plan.skill_version?` · Skill Factory #${plan.skill_version}`:""}</p>
       <p>Исходники ${esc(plan.inputs.join(", "))} · метод проверки ${esc(plan.verification)}</p>
       <pre>${esc(JSON.stringify(plan.parameters,null,2))}</pre>`:""}
-    ${!isBundle&&!terminal&&plan&&!w.approved?btn("ws_approve","Подтвердить план"):""}
+    ${!isBundle&&!isDynamic&&!terminal&&plan&&!w.approved?btn("ws_approve","Подтвердить план"):""}
     <h3>Этапы</h3><ul>${w.nodes.map(n=>{
       const change=n.result?.change;
       return `<li><strong>${esc(n.job)}</strong> · ${esc(roleTitle(n.role))} · ${esc(workspaceStatus[n.status])}
       ${n.ready&&n.kind==="workspace_plan"&&n.model?btn("ws_model_plan","Запросить план у "+n.model,n.id):""}
-      ${n.ready&&!["workspace_plan","bundle_config","bundle_review","bundle_accept"].includes(n.kind)?btn("ws_step","Выполнить этап",n.id):""}
+      ${n.ready&&!isDynamic&&!["workspace_plan","bundle_config","bundle_review","bundle_accept"].includes(n.kind)?btn("ws_step","Выполнить этап",n.id):""}
+      ${isDynamic&&n.ready&&n.kind==="dynamic_local"?btn("ws_dyn_step","Выполнить этап",n.id):""}
+      ${isDynamic&&n.ready&&n.options?.length?btn("ws_dyn_preview","Просмотреть запрос",n.id):""}
       ${isBundle&&w.bundle&&n.status==="pending"&&!["review","propose","accept"].includes(n.id)?btn("ws_bundle_cancel","Отменить этап",n.id):""}
       ${isBundle&&w.bundle&&(["failed","cancelled"].includes(n.status)||n.id==="verify"&&n.status==="done")&&w.status!=="done"?
         btn("ws_bundle_retry","Повторить этап",n.id):""}
-      ${isBundle&&n.needs.length?`<p>Зависимости: ${esc(n.needs.join(", "))}</p>`:""}
+      ${(isBundle||isDynamic)&&n.needs.length?`<p>Зависимости: ${esc(n.needs.join(", "))}</p>`:""}
       ${change?`<p><del>${esc(change.before)}</del> → <ins>${esc(change.after)}</ins></p>`:""}
       ${n.result?`<details><summary>Отчёт этапа</summary><pre>${esc(JSON.stringify(n.result,null,2))}</pre></details>`:""}</li>`;
     }).join("")}</ul>
@@ -98,14 +120,16 @@ async function workspaceAction(op,id){
   if(op==="ws_open")return openWorkspace(id);
   if(op==="ws_new"){
     const models={"":"Программный план",...Object.fromEntries(Object.entries(state.models)
-      .filter(([k,m])=>m.enabled&&m.model_roles.includes("orchestrator")&&(k==="simulator"||m.scenarios?.includes("workspace")))
+      .filter(([k,m])=>m.enabled&&m.model_roles.includes("orchestrator")&&(k==="simulator"||m.scenarios?.some(s=>["workspace","orchestration"].includes(s))))
       .map(([k,m])=>[k,m.label]))};
     return editor(op,formField("Поручение",'<textarea name="goal" maxlength="2400" required></textarea>')+
-      formField("Тип поручения",'<select name="workflow"><option value="single">Один инструмент</option><option value="bundle">Комплект DOCX</option></select>')+
+      formField("Тип поручения",'<select name="workflow"><option value="single">Один инструмент</option><option value="bundle">Комплект DOCX</option><option value="dynamic">Динамический граф</option></select>')+
       formField("Требования",'<textarea name="requirements" maxlength="1200" required>Проверить итог и приложить отчёт.</textarea>')+
       formField("Лимит времени, секунд",'<input type="number" name="max_seconds" min="10" max="3600" value="1800" required>')+
       formField("Профиль для предложения плана",`<select name="model">${options(models,"")}</select>`)+
+      formField("Разрешить исследовательскую маршрутизацию",'<input type="checkbox" name="explore" value="yes">')+
       formField("Лимит планирования, микродолл.",'<input type="number" name="max_cost_micro" min="0" max="1000000000" value="0" required>')+
+      formField("Параллельность динамического графа",'<input type="number" name="max_parallel" min="1" max="8" value="1" required>')+
       formField("Лимит хранения, МиБ",`<input type="number" name="max_mib" min="1" max="${state.storage_limits.workspace/1048576}" value="${state.storage_limits.workspace/1048576}" required>`),
       {id:newRunId(),project:form.project});
   }
@@ -114,6 +138,16 @@ async function workspaceAction(op,id){
   if(op==="ws_upload"){
     dialog.close();
     return editor(op,formField("Исходные файлы",'<input name="files" type="file" multiple required>'),{id:w.id});
+  }
+  if(op==="ws_dyn_draft"){
+    dialog.close();
+    const proposal=w.dynamic?.proposal||{groups:[],nodes:[
+      {id:"brief",op:"brief"},{id:"answer",op:"infer",inputs:["brief"],instruction:"Выдели дословный фрагмент цели."},
+      {id:"check",op:"verify",role:"examiner",inputs:["answer"],instruction:w.spec.goal.slice(0,240)},
+      {id:"report",op:"collect"}]};
+    return editor(op,formField("Структурированное предложение графа",
+      `<textarea required name="proposal" rows="12" maxlength="7600">${esc(JSON.stringify(proposal,null,2))}</textarea>`),
+      {id:w.id,revision:w.revision});
   }
   if(op==="ws_bundle_plan"){
     dialog.close();
@@ -156,7 +190,8 @@ async function workspaceAction(op,id){
     showParameters();
     return;
   }
-  const paths={ws_model_plan:"model-plan",ws_approve:"approve",ws_step:"step",ws_stop:"stop",ws_clean:"cleanup",ws_bundle_approve:"bundle-approve",ws_bundle_cancel:"bundle-control",ws_bundle_retry:"bundle-control"};
+  const paths={ws_model_plan:"model-plan",ws_approve:"approve",ws_step:"step",ws_stop:"stop",ws_clean:"cleanup",ws_bundle_approve:"bundle-approve",ws_bundle_cancel:"bundle-control",ws_bundle_retry:"bundle-control",ws_dyn_approve:"dynamic-approve",ws_dyn_step:"dynamic-step",
+    ws_dyn_preview:"dynamic-preview",ws_dyn_consent:"dynamic-consent",ws_dyn_send:"dynamic-send"};
   const isStop=op==="ws_stop";
   const controls=isStop?[]:[...dialog.querySelectorAll('button[data-op]:not([data-op="ws_stop"])')];
   if(!isStop){
@@ -174,7 +209,27 @@ async function workspaceAction(op,id){
       req.digest=w.bundle.proposal_sha256;
     }
     if(["ws_bundle_cancel","ws_bundle_retry"].includes(op))req.action=op==="ws_bundle_retry"?"retry":"cancel";
-    await factoryRequest("/api/workspaces/"+paths[op],req);
+    if(op==="ws_dyn_approve"){
+      req.version=w.dynamic.version;
+      req.digest=w.dynamic.digest;
+      dynamicRequest=null;
+    }
+    if(op==="ws_dyn_step")req.version=w.dynamic.version;
+    if(op==="ws_dyn_preview"){
+      req.run=newRunId();
+      req.version=w.dynamic?.version||0;
+      req.model=w.nodes.find(n=>n.id===id).options[0][0];
+      const preview=await factoryRequest("/api/workspaces/dynamic-preview",req);
+      dynamicRequest={...req,...preview,granted:false};
+    }else if(op==="ws_dyn_consent"||op==="ws_dyn_send"){
+      const selected=dynamicRequest;
+      await factoryRequest("/api/workspaces/"+paths[op],
+        {id:selected.id,node:selected.node,version:selected.version,model:selected.model,run:selected.run,digest:selected.digest});
+      if(op==="ws_dyn_consent")selected.granted=true;
+      else dynamicRequest=null;
+    }else{
+      await factoryRequest("/api/workspaces/"+paths[op],req);
+    }
     await refresh();
     if(dialog.open&&currentWorkspace?.id===w.id)await openWorkspace(w.id);
   }finally{
@@ -189,7 +244,7 @@ async function workspaceSubmit(op,params){
   if(op==="ws_new"){
     await factoryRequest("/api/workspaces",{id:params.id,goal:params.goal,requirements:params.requirements,
       project:params.project,max_seconds:Number(params.max_seconds),max_bytes:Number(params.max_mib)*1048576,
-      workflow:params.workflow,models:params.workflow!=="bundle"&&params.model?[params.model]:[],max_cost_micro:Number(params.max_cost_micro)});
+      workflow:params.workflow,explore:params.explore==="yes",max_parallel:Number(params.max_parallel),models:params.workflow!=="bundle"&&params.model?[params.model]:[],max_cost_micro:Number(params.max_cost_micro)});
     await refresh();
     return;
   }
@@ -198,7 +253,10 @@ async function workspaceSubmit(op,params){
     await openWorkspace(params.id);
     return bundleView("context",params.query);
   }
-  if(op==="ws_bundle_accept"){
+  if(op==="ws_dyn_draft"){
+    await factoryRequest("/api/workspaces/dynamic-draft",{id:params.id,revision:params.revision,proposal:JSON.parse(params.proposal)});
+    dynamicRequest=null;
+  }else if(op==="ws_bundle_accept"){
     await factoryRequest("/api/workspaces/bundle-accept",params);
   }else if(op==="ws_bundle_plan"){
     const config=JSON.parse(params.config);

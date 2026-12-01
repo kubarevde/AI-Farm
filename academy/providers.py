@@ -15,7 +15,7 @@ import urllib.error
 import urllib.request
 from urllib.parse import urlsplit
 
-from . import adapters, spending
+from . import adapters, admission, spending
 from .curriculum import LESSONS, assignment, solve
 
 
@@ -60,6 +60,7 @@ def configurations():
             raise ValueError("Перенесите ключ из key_env в key_file.")
         adapters.configure(c)
         router.configure(c)
+        admission.configure(c)
         if c.get("key_file") is not None and (not isinstance(c["key_file"],str) or not Path(c["key_file"]).is_absolute()):
             raise ValueError("key_file должен быть абсолютным путём к файлу секрета.")
         c["enabled"] = spending.configure(c,local)
@@ -101,6 +102,11 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
+def request_payload(config,messages,output):
+    route,payload=adapters.encode(config,messages,output)
+    return route,json.dumps(payload).encode()
+
+
 def call(job):
     if job["model"] == "simulator":
         if job.get("workspace_fixture") is not None:
@@ -112,8 +118,9 @@ def call(job):
             from .factory import TEMPLATE
             return {"answer":TEMPLATE,"usage":0}
         return {"answer": {"ids": solve(job["role"], job["data"]), "method": assignment(job["role"],job["data"])}, "usage": 0}
-    route, payload=adapters.encode(job["config"],job["messages"],job["output_limit"])
-    body=json.dumps(payload).encode()
+    route,body=request_payload(job["config"],job["messages"],job["output_limit"])
+    if job.get("wire_hash") and hashlib.sha256(body).hexdigest()!=job["wire_hash"]:
+        raise ValueError("Wire payload does not match the approved request")
     headers = {"Content-Type": "application/json"}
     key = job.get("api_key")
     if key:

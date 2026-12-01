@@ -196,6 +196,25 @@ def verify(url, password=None):
         with ZipFile(downloaded_bundle.value.path()) as archive:
             assert {"documents/card-05.docx","verification.json"}<=set(archive.namelist())
         page.locator("#close").click()
+        page.get_by_role("button",name="Создать поручение").click()
+        page.locator('#editor [name="goal"]').fill("Контроль динамического графа")
+        page.locator('#editor [name="workflow"]').select_option("dynamic")
+        page.locator('#editor [name="model"]').select_option("simulator")
+        page.get_by_role("button",name="Сохранить").click()
+        card=page.get_by_text("Контроль динамического графа",exact=False).locator("..")
+        card.get_by_role("button",name="Открыть пространство").click()
+        for stage in range(2):
+            page.get_by_role("button",name="Просмотреть запрос").click()
+            expect(page.get_by_role("heading",name="Точный запрос")).to_be_visible()
+            page.get_by_role("button",name="Разрешить показанный запрос").click()
+            page.get_by_role("button",name="Отправить согласованный запрос").click()
+            if stage==0:
+                page.get_by_role("button",name="Утвердить версию графа").click()
+                bundle_step("brief")
+        bundle_step("Контроль динамического графа")
+        bundle_step("collect")
+        expect(page.locator("#record")).to_contain_text("Готово")
+        page.locator("#close").click()
         for width in (390,1366):
             page.set_viewport_size({"width":width,"height":844})
             for link in navigation.get_by_role("link").all():
