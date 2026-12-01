@@ -5,9 +5,9 @@ from . import schema3
 
 def migrate(db):
     version = db.execute("PRAGMA user_version").fetchone()[0]
-    if version > 7:
+    if version > 8:
         raise ValueError("База создана более новой версией AI Academy.")
-    if version == 7:
+    if version == 8:
         return
     if version < 2:
         migrate_v2(db)
@@ -22,8 +22,11 @@ def migrate(db):
     if version < 6:
         from . import selfdev
         selfdev.migrate(db)
-    from . import teams
-    teams.migrate(db)
+    if version < 7:
+        from . import teams
+        teams.migrate(db)
+    from . import workspaces
+    workspaces.migrate(db)
 
 
 def migrate_v2(db):

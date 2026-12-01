@@ -1,6 +1,10 @@
 """Опциональная проверка панели. Запускать на отдельной пустой тестовой базе."""
 import argparse
 import shutil
+from io import BytesIO
+from zipfile import ZipFile
+
+from test_workspaces import fixture_parts
 from playwright.sync_api import sync_playwright, expect
 
 
@@ -20,7 +24,7 @@ def verify(url):
             expect(page.locator("#detail")).to_be_visible()
             expect(page.locator("#record .state")).to_have_text("Сдано")
             page.locator("#close").click()
-        expect(navigation.get_by_role("link")).to_have_count(12)
+        expect(navigation.get_by_role("link")).to_have_count(13)
         expect(page.get_by_role("heading",name="AI Ферма")).to_be_visible()
         switch("AI Academy")
         submit("baseline")
@@ -123,6 +127,32 @@ def verify(url):
         page.get_by_role("button",name="Открыть команду").click()
         expect(page.get_by_text("Проверенная запись памяти",exact=False)).to_be_visible()
         page.locator("#close").click()
+        switch("Рабочие пространства")
+        page.get_by_role("button",name="Создать поручение").click()
+        page.locator('#editor [name="goal"]').fill("Заменить «Оценка: 7» на «Оценка: 8»")
+        page.locator('#editor [name="model"]').select_option("simulator")
+        page.get_by_role("button",name="Сохранить").click()
+        page.get_by_role("button",name="Открыть пространство").click()
+        page.get_by_role("button",name="Загрузить исходники").click()
+        doc=BytesIO()
+        with ZipFile(doc,"w") as archive:
+            for name,data in fixture_parts().items():
+                archive.writestr(name,data)
+        page.locator('#editor input[type=file]').set_input_files({
+            "name":"report.docx","mimeType":"application/vnd.openxmlformats-officedocument.wordprocessingml.document","buffer":doc.getvalue()})
+        page.get_by_role("button",name="Сохранить").click()
+        page.get_by_role("button",name="Запросить план у simulator").click()
+        page.get_by_role("button",name="Подтвердить план").click()
+        for stage in ("Проанализировать исходники","Применить зарегистрированный инструмент",
+                      "Независимо проверить результат","Подготовить ZIP и отчёт"):
+            item=page.get_by_role("listitem").filter(has=page.get_by_text(stage,exact=True))
+            item.get_by_role("button",name="Выполнить этап").click()
+        expect(page.locator("#record ins")).to_have_text("Оценка: 8")
+        with page.expect_download() as downloaded:
+            page.get_by_role("link",name="workspace.zip").click()
+        with ZipFile(downloaded.value.path()) as archive:
+            assert set(archive.namelist())=={"results/result.docx","verification.json"}
+        page.locator("#close").click()
         for width in (390,1366):
             page.set_viewport_size({"width":width,"height":844})
             for link in navigation.get_by_role("link").all():
@@ -137,4 +167,4 @@ if __name__=="__main__":
     parser=argparse.ArgumentParser()
     parser.add_argument("test_url",help="Адрес тестового экземпляра с пустой базой")
     verify(parser.parse_args().test_url)
-    print("Проверен полный учебный цикл и 12 разделов в двух размерах окна.")
+    print("Проверен полный учебный цикл и 13 разделов в двух размерах окна.")

@@ -7,6 +7,14 @@ def compile_plan(strategy,role,module):
     def node(key,kind,agent,job,needs=(),part=None,group="main"):
         return dict(id=key,kind=kind,role=agent,specialty=LESSONS[agent][1],job=job,
                     needs=list(needs),part=part,group=group)
+    if strategy=="workspace":
+        return [
+            node("propose","workspace_plan","architect","Подготовить предложение"),
+            node("analyze","workspace_analyze","architect","Проанализировать исходники",["propose"]),
+            node("apply","workspace_apply","developer","Применить зарегистрированный инструмент",["analyze"],group="engineering"),
+            node("verify","workspace_verify","examiner","Независимо проверить результат",["apply"]),
+            node("export","workspace_export","keeper","Подготовить ZIP и отчёт",["verify"]),
+        ]
     if strategy=="selfdev":
         return [
             node("plan","architecture","architect","Закрепить цель и снимок"),

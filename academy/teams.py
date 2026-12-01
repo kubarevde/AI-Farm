@@ -140,6 +140,9 @@ def ready(academy,row,node,graph):
 
 def choose(academy,db,row,node,spend,rows):
     from . import providers
+    if node["kind"]=="workspace_plan":
+        from . import workspaces
+        return workspaces.choose_model(academy,db,row,node,spend)
     spec=row["spec"]
     remaining=spec["max_calls"]-spend["calls"]
     if remaining<=0 or spend["tokens"]>=spec["max_tokens"] or spend["cost_micro"]>spec["max_cost"]:
@@ -222,6 +225,10 @@ def model_outcome(db,academy,team_id,node_id,key):
     row=find(db,team_id)
     node=nodes(db,team_id)[node_id]
     r=db.execute("SELECT status,http_status,answer,metrics FROM runs WHERE id=?",(key,)).fetchone()
+    if node["kind"]=="workspace_plan":
+        from . import workspaces
+        workspaces.model_outcome(db,academy,row,node,r)
+        return
     status=r["status"]
     if status=="error" and r["http_status"] in TECHNICAL and not stopped(row,node):
         acknowledge(db,academy,row,node,{"reason":"Технический отказ, возможна ручная смена провайдера.","run":key},"pending")
@@ -393,6 +400,8 @@ def step(academy,req):
         node=graph.get(node_id)
         if not node:
             raise Problem("Этап не найден.",404)
+        if row["spec"]["strategy"]=="workspace":
+            raise Problem("Используйте операторский API рабочего пространства.",409)
         job_id=row["selfdev_id"]
     if node["kind"]=="test":
         return selfdev.run_checks(academy,job_id,team=(key,rev))
@@ -446,6 +455,8 @@ def approve(academy,req):
     with academy.transaction() as db:
         row=find(db,key)
         graph=nodes(db,key)
+        if row["spec"]["strategy"]=="workspace":
+            raise Problem("Используйте операторский API рабочего пространства.",409)
         if row["spec"]["strategy"]=="selfdev":
             node=graph["memory"]
             if not ready(academy,row,node,graph):
@@ -467,44 +478,47 @@ def approve(academy,req):
     return {"id":key,"memory":memory}
 
 
-def report(academy,key):
-    with closing(academy.connect()) as db:
-        db.execute("BEGIN")
-        row=find(db,key)
-        graph=nodes(db,key)
-        calls=attempts(db,key)
-        spend=totals(calls)
-        paused=academy.cancel.is_set()
-        for n in graph.values():
-            n["ready"]=not paused and ready(academy,row,n,graph)
-            if n["ready"] and n["kind"] in ("solve","design"):
-                candidate=choose(academy,db,row,n,spend,calls)
-                n["model"]=candidate["model"] if candidate else None
-            n.pop("snapshot",None)
-        events=[dict(r) for r in db.execute("SELECT at,action,detail FROM team_events WHERE team=? ORDER BY id",(key,))]
-        context_hits={}
-        for call in calls:
-            call["context"]=json.loads(call["context"])
-            if call["status"] in ("passed","failed"):
-                for mid in call["context"]:
-                    count=context_hits.setdefault(mid,{"used":0,"passed":0})
-                    count["used"]+=1
-                    count["passed"]+=int(call["status"]=="passed")
-        return dict(id=key,spec=row["spec"],revision=row["revision"],deadline=row["deadline"],status=status(academy,row,graph),
-                    nodes=list(graph.values()),calls=calls,totals=spend,events=events,context_usage=context_hits,
-                    experiment=row["selfdev_id"],memory=row["memory_id"],arm=row["arm"])
+def report(academy,key,db=None):
+    if db is None:
+        with closing(academy.connect()) as connection:
+            connection.execute("BEGIN")
+            return report(academy,key,db=connection)
+    row=find(db,key)
+    graph=nodes(db,key)
+    calls=attempts(db,key)
+    spend=totals(calls)
+    paused=academy.cancel.is_set()
+    for n in graph.values():
+        n["ready"]=not paused and ready(academy,row,n,graph)
+        if n["ready"] and n["kind"] in ("solve","design","workspace_plan"):
+            candidate=choose(academy,db,row,n,spend,calls)
+            n["model"]=candidate["model"] if candidate else None
+        n.pop("snapshot",None)
+    events=[dict(r) for r in db.execute("SELECT at,action,detail FROM team_events WHERE team=? ORDER BY id",(key,))]
+    context_hits={}
+    for call in calls:
+        call["context"]=json.loads(call["context"])
+        if call["status"] in ("passed","failed"):
+            for mid in call["context"]:
+                count=context_hits.setdefault(mid,{"used":0,"passed":0})
+                count["used"]+=1
+                count["passed"]+=int(call["status"]=="passed")
+    return dict(id=key,spec=row["spec"],revision=row["revision"],deadline=row["deadline"],status=status(academy,row,graph),
+                nodes=list(graph.values()),calls=calls,totals=spend,events=events,context_usage=context_hits,
+                experiment=row["selfdev_id"],memory=row["memory_id"],arm=row["arm"])
 
 
-def directory(db,now):
+def directory(db,now,workspace=False):
     return [dict(r) for r in db.execute("""SELECT id,created,revision,arm,suite,memory_id,
         CASE WHEN EXISTS(SELECT 1 FROM team_nodes WHERE team=teams.id AND status='running') THEN 'running'
              WHEN stopped=1 THEN 'stopped'
              WHEN final_status IN ('done','failed','cancelled') THEN final_status
              WHEN deadline<=? THEN 'expired' ELSE 'waiting' END status,
-        json_extract(spec,'$.strategy') strategy,json_extract(spec,'$.project') project
+        json_extract(spec,'$.strategy') strategy,json_extract(spec,'$.project') project,json_extract(spec,'$.goal') goal
         FROM (SELECT teams.*,
           (SELECT status FROM team_nodes WHERE team=teams.id ORDER BY rowid DESC LIMIT 1) final_status
-          FROM teams ORDER BY rowid DESC LIMIT 80) teams""",(now.isoformat(),))]
+          FROM teams WHERE (json_extract(spec,'$.strategy')='workspace')=?
+          ORDER BY rowid DESC LIMIT 80) teams""",(now.isoformat(),workspace))]
 
 
 def make_suite(academy,req):

@@ -97,6 +97,8 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 
 def call(job):
     if job["model"] == "simulator":
+        if job.get("workspace_fixture") is not None:
+            return {"answer":job["workspace_fixture"],"usage":0}
         if job.get("selfdev_base") is not None:
             from .selfdev import simulator
             return {"answer":simulator(job["selfdev_base"]),"usage":0}
