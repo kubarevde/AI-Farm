@@ -42,7 +42,8 @@ def manage(academy, action, req):
             engine.license_example(db,req,clock.isoformat())
             detail="Изменены права на пример "+req["run"]
         elif action in ("pause","resume"):
-            if action=="resume" and db.execute("SELECT 1 FROM runs WHERE status='running'").fetchone():
+            if action=="resume" and (db.execute("SELECT 1 FROM runs WHERE status='running'").fetchone()
+                                  or db.execute("SELECT 1 FROM selfdev_jobs WHERE stage='checking'").fetchone()):
                 raise Problem("Дождитесь остановки активного вызова.",409)
             db.execute("UPDATE switches SET paused=?",(int(action=="pause"),))
             if action=="pause":
