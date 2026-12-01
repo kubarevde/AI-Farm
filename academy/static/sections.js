@@ -1,5 +1,5 @@
 
-const sections = {home:"Главная",models:"Модели и API",agents:"Агенты",center:"AI Academy",programs:"Учебные программы",exams:"Экзамены",knowledge:"База знаний",skills:"Skills",journal:"Журнал событий",settings:"Настройки и ограничения"};
+const sections = {home:"Главная",models:"Модели и API",agents:"Агенты",center:"AI Academy",programs:"Учебные программы",exams:"Экзамены",knowledge:"База знаний",skills:"Skills",journal:"Журнал событий",settings:"Настройки и ограничения",selfdev:"Self-Development",teams:"Команды",workspaces:"Рабочие пространства"};
 const categories = {strategy:"Стратегия",template:"Шаблон",program_skill:"Описание программного Skill",knowledge:"Знание",method:"Методика",error:"Ошибка",instruction:"Инструкция",experiment:"Эксперимент",model:"Особенность модели",tool:"Инструмент"};
 const scopes = {individual:"Индивидуальная",collective:"Коллективная",project:"Проектная"};
 const verdicts = {pending:"На проверке", verified:"Проверено", rejected:"Отклонено"};
@@ -58,7 +58,7 @@ function journalPage(){
 }
 function editor(op,fields,extra={}){
   const dlg=document.querySelector("#editor");
-  dlg.querySelector("h2").textContent={program:"Учебная программа",memory:"Версия записи",review:"Решение рецензента",revise_skill:"Новая версия навыка",tool_draft:"Черновик инструмента",tool_run:"Сравнение текстов",tool_design:"Подготовка программы моделью",source_propose:"Предложение по исходнику",series:"Создать серию",license:"Разрешения на использование"}[op];
+  dlg.querySelector("h2").textContent={program:"Учебная программа",ws_new:"Пользовательское поручение",ws_upload:"Загрузка исходников",ws_plan:"План работы",ws_dyn_draft:"Динамический план",ws_bundle_plan:"Схема комплекта DOCX",ws_bundle_search:"Поиск по комплекту",ws_bundle_accept:"Профессиональная проверка",team_new:"Новая команда",team_decide:"Решение оператора",selfdev_design:"Подготовка патча",selfdev_decide:"Решение оператора",memory:"Версия записи",review:"Решение рецензента",revise_skill:"Новая версия навыка",tool_draft:"Черновик инструмента",tool_run:"Сравнение текстов",tool_design:"Подготовка программы моделью",source_propose:"Предложение по исходнику",series:"Создать серию",license:"Разрешения на использование"}[op];
   const f=dlg.querySelector("form");
   f.innerHTML=fields+'<button class="action">Сохранить</button>';
   if(op==="series")f.elements.role.onchange=()=>{f.elements.module.innerHTML=options(state.modules[f.elements.role.value],"base");};
@@ -78,7 +78,7 @@ function editor(op,fields,extra={}){
         dlg.querySelector("output").textContent=`Добавлено ${result.output.added} · удалено ${result.output.removed}`;
         return;
       }
-      if(op==="tool_design")await generateTool(params); else await mutate(op,params); if(op==="program"&&params.role===form.role)form.level=params.level; dlg.close(); } catch(err){dlg.querySelector("output").textContent=err.message;} finally {submit.disabled=false;}
+      if(op==="tool_design")await generateTool(params); else if(op.startsWith("ws_"))await workspaceSubmit(op,params); else if(op.startsWith("team_"))await teamSubmit(op,params); else if(op.startsWith("selfdev_"))await selfdevSubmit(op,params); else await mutate(op,params); if(op==="program"&&params.role===form.role)form.level=params.level; dlg.close(); } catch(err){dlg.querySelector("output").textContent=err.message;} finally {submit.disabled=false;}
   };
   dlg.querySelector("output").textContent="";
   dlg.showModal();
@@ -98,6 +98,9 @@ function setupRun(params) {
   render();
 }
 async function operate(op,id){
+  if(op.startsWith("ws_"))return workspaceAction(op,id);
+  if(op.startsWith("team_"))return teamAction(op,id);
+  if(op.startsWith("selfdev_"))return selfdevAction(op,id);
   if(op.startsWith("tool_")||op==="source_view")return factoryAction(op,id);
   if(["profile","adapt","series","license","trial","freeze"].includes(op))return engineAction(op,id);
   if(op==="study")return setupRun({role:id,level:state.programs[id].level,module:state.programs[id].module});

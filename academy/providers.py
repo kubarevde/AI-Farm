@@ -15,11 +15,13 @@ import urllib.error
 import urllib.request
 from urllib.parse import urlsplit
 
-from . import adapters, spending
+from . import adapters, admission, spending
 from .curriculum import LESSONS, assignment, solve
 
 
 def configurations():
+    if os.getenv("ACADEMY_API_KEY"):
+        raise ValueError("Перенесите ключ в ACADEMY_API_KEY_FILE.")
     entries = json.loads(os.getenv("ACADEMY_PROVIDERS") or "{}")
     if not isinstance(entries,dict) or "simulator" in entries or "api" in entries:
         raise ValueError("Проверьте реестр ACADEMY_PROVIDERS.")
@@ -27,7 +29,7 @@ def configurations():
     if bool(url) != bool(model):
         raise ValueError("Укажите вместе ACADEMY_API_URL и ACADEMY_MODEL.")
     if url:
-        entries["api"] = dict(url=url,model=model,key_env="ACADEMY_API_KEY", key_file=os.getenv("ACADEMY_API_KEY_FILE") or None,
+        entries["api"] = dict(url=url,model=model, key_file=os.getenv("ACADEMY_API_KEY_FILE") or None,
                               **{f:int(os.environ["ACADEMY_"+f.upper()]) for f in spending.FIELDS if os.getenv("ACADEMY_"+f.upper())},
                               approved=os.getenv("ACADEMY_API_APPROVED")=="1")
     from . import router
@@ -54,10 +56,11 @@ def configurations():
             raise ValueError("Для удалённого API требуется HTTPS.")
         if not isinstance(c.get("model"),str) or not c["model"].strip():
             raise ValueError("Требуется идентификатор модели.")
-        if "key_env" in c and (not isinstance(c["key_env"],str) or not re.fullmatch("[A-Za-z_][A-Za-z0-9_]*",c["key_env"])):
-            raise ValueError("Проверьте имя переменной для ключа API.")
+        if "key_env" in c:
+            raise ValueError("Перенесите ключ из key_env в key_file.")
         adapters.configure(c)
         router.configure(c)
+        admission.configure(c)
         if c.get("key_file") is not None and (not isinstance(c["key_file"],str) or not Path(c["key_file"]).is_absolute()):
             raise ValueError("key_file должен быть абсолютным путём к файлу секрета.")
         c["enabled"] = spending.configure(c,local)
@@ -65,6 +68,10 @@ def configurations():
         for field, upper in (("daily",100000000),("output",8192),("timeout",300),("interval",86400)):
             if field in c and (type(c[field]) is not int or not 1 <= c[field] <= upper):
                 raise ValueError(f"Проверьте ограничение {field} для {name}.")
+    ceilings = {profile["daily_usd_micro"] for profile in entries.values()
+                if profile["enabled"] and profile["metered_remote"]}
+    if len(ceilings) > 1:
+        raise ValueError("Единый дневной денежный лимит должен совпадать у всех разрешённых удалённых API.")
     return entries
 
 
@@ -75,16 +82,18 @@ def registry(config):
     models["simulator"].update(model_roles=list(adapters.ROLES),revision="simulator/3",evidence="simulator",cost_rank=None)
     for name,c in config.items():
         models[name].update(kind=c["protocol"],revision=c["revision"],model_roles=c["model_roles"],
-                            remote=c["metered_remote"],pinned=c["pinned"],hours=c["hours"],context=c.get("context"),generation=c["generation"],cost_rank=c.get("cost_rank"),evidence=c["evidence"],capabilities=["JSON",c["protocol"]])
+                            scenarios=c["scenarios"],remote=c["metered_remote"],pinned=c["pinned"],hours=c["hours"],context=c.get("context"),generation=c["generation"],cost_rank=c.get("cost_rank"),evidence=c["evidence"],capabilities=["JSON",c["protocol"]])
     return models
 
 
-def messages(role, data, skill, memory=(), correction=None, goal=None, job_role="executor"):
+def messages(role, data, skill, memory=(), correction=None, goal=None, job_role="executor",*,handoff=None):
     system = ('Ты проходишь учебное задание. Верни только JSON-объект с полями ids (массив строк) и method '
               '(краткая инструкция для следующего набора, без конкретных ID, до 800 символов).')
     system+=" "+adapters.DUTIES[job_role]
     prompt = {"role": LESSONS[role][0], "assignment": assignment(role,data), "input": data, "prior_method": skill}
     prompt.update(model_role=job_role, verified_memory=list(memory), correction=correction, learning_goal=goal)
+    if handoff is not None:
+        prompt["verified_handoff"]=handoff
     return [{"role": "system", "content": system}, {"role": "user", "content": json.dumps(prompt, ensure_ascii=False)}]
 
 
@@ -93,16 +102,27 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
+def request_payload(config,messages,output):
+    route,payload=adapters.encode(config,messages,output)
+    return route,json.dumps(payload).encode()
+
+
 def call(job):
     if job["model"] == "simulator":
+        if job.get("workspace_fixture") is not None:
+            return {"answer":job["workspace_fixture"],"usage":0}
+        if job.get("selfdev_base") is not None:
+            from .selfdev import simulator
+            return {"answer":simulator(job["selfdev_base"]),"usage":0}
         if job.get("factory_design"):
             from .factory import TEMPLATE
             return {"answer":TEMPLATE,"usage":0}
         return {"answer": {"ids": solve(job["role"], job["data"]), "method": assignment(job["role"],job["data"])}, "usage": 0}
-    route, payload=adapters.encode(job["config"],job["messages"],job["output_limit"])
-    body=json.dumps(payload).encode()
+    route,body=request_payload(job["config"],job["messages"],job["output_limit"])
+    if job.get("wire_hash") and hashlib.sha256(body).hexdigest()!=job["wire_hash"]:
+        raise ValueError("Wire payload does not match the approved request")
     headers = {"Content-Type": "application/json"}
-    key = job.get("api_key") or os.getenv(job["config"].get("key_env",""))
+    key = job.get("api_key")
     if key:
         headers["Authorization"] = "Bearer " + key
     request = urllib.request.Request(job["config"]["url"].rstrip("/") + route, data=body, headers=headers)
@@ -160,8 +180,6 @@ def invoke(job):
                 job["api_key"]=key
             except (OSError,ValueError):
                 raise RuntimeError("Файл ключа недоступен. Проверьте владельца и права 0400/0600.") from None
-        else:
-            allowed.add(job["config"].get("key_env",""))
     environment = {name:value for name,value in os.environ.items() if name in allowed}
     with subprocess.Popen([sys.executable,"-m","academy.providers"],stdin=subprocess.PIPE,
                           stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,text=True,env=environment) as worker:

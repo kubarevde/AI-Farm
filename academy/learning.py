@@ -1,13 +1,14 @@
 """Изменения SQLite поверх исходных таблиц. Все DDL выполняются в одной транзакции."""
 from collections import Counter
 from . import schema3
+from .memory_search import RECENT as RECENT_MEMORY_POLICY, search
 
 
-def migrate(db):
+def migrate(db, storage):
     version = db.execute("PRAGMA user_version").fetchone()[0]
-    if version > 5:
+    if version > 11:
         raise ValueError("База создана более новой версией AI Academy.")
-    if version == 5:
+    if version == 11:
         return
     if version < 2:
         migrate_v2(db)
@@ -16,8 +17,26 @@ def migrate(db):
     if version < 4:
         from . import factory
         factory.migrate(db)
-    from . import router
-    router.migrate(db)
+    if version < 5:
+        from . import router
+        router.migrate(db)
+    if version < 6:
+        from . import selfdev
+        selfdev.migrate(db)
+    if version < 7:
+        from . import teams
+        teams.migrate(db)
+    if version < 8:
+        from . import workspaces
+        workspaces.migrate(db)
+    if version < 9:
+        from . import storage as storage_schema
+        storage_schema.migrate(db,storage)
+    if version < 10:
+        from . import bundle_control
+        bundle_control.migrate(db)
+    from . import orchestration
+    orchestration.migrate(db)
 
 
 def migrate_v2(db):
@@ -46,12 +65,7 @@ def record_event(db, at, kind, detail):
 
 
 def context_for(db, role, project):
-    return [dict(r) for r in db.execute("""SELECT m.id,m.category,m.body,m.version,m.origin,m.checked_by,m.scope FROM memory m
-        WHERE m.status='verified' AND NOT EXISTS
-        (SELECT 1 FROM runs provenance WHERE provenance.id=m.origin AND provenance.mode!='practice') AND ((m.scope='individual' AND m.owner=?) OR m.scope='collective'
-        OR (m.scope='project' AND m.owner=?)) AND NOT EXISTS
-        (SELECT 1 FROM memory newer WHERE newer.family=m.family AND newer.version>m.version AND newer.status='verified')
-        ORDER BY (m.checked_by='grader/v1'), m.id DESC LIMIT 8""",(role,project))]
+    return search(db,role,project)
 
 
 def metrics(expected, answer, elapsed, passed):
