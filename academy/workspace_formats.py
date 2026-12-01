@@ -207,7 +207,7 @@ def verify_docx(source, result, before, after):
         raise Problem("Изменено число текстовых элементов DOCX.",409)
     c,d=edited_spans[index]
     same_structure=old[MAIN][:a]==new[MAIN][:c] and old[MAIN][b:]==new[MAIN][d:]
-    if not same_structure or ET.tostring(original) != ET.tostring(edited):
+    if not same_structure or ET.tostring(original,encoding="utf-8") != ET.tostring(edited,encoding="utf-8"):
         raise Problem("DOCX содержит непредусмотренные изменения.", 409)
     return {"passed": True, "scope": MAIN, "unchanged_parts": len(old)-1,
             "change": {"before": before, "after": after, "text_element": index}}

@@ -1,6 +1,7 @@
 """Опциональная проверка панели. Запускать на отдельной пустой тестовой базе."""
 import argparse
 import shutil
+from pathlib import Path
 from io import BytesIO
 from zipfile import ZipFile
 
@@ -8,10 +9,11 @@ from test_workspaces import fixture_parts
 from playwright.sync_api import sync_playwright, expect
 
 
-def verify(url):
+def verify(url, password=None):
     with sync_playwright() as p:
         browser=p.chromium.launch(executable_path=shutil.which("chromium"),headless=True,args=["--no-sandbox"])
-        page=browser.new_page(viewport={"width":1366,"height":900},locale="ru")
+        credentials={"username":"operator","password":password} if password else None
+        page=browser.new_page(viewport={"width":1366,"height":900},locale="ru",http_credentials=credentials)
         errors=[]
         page.on("pageerror",lambda exc:errors.append(str(exc)))
         page.goto(url)
@@ -166,5 +168,7 @@ def verify(url):
 if __name__=="__main__":
     parser=argparse.ArgumentParser()
     parser.add_argument("test_url",help="Адрес тестового экземпляра с пустой базой")
-    verify(parser.parse_args().test_url)
+    parser.add_argument("--password-file",type=Path,help="Приватный файл оператора тестового экземпляра")
+    args=parser.parse_args()
+    verify(args.test_url,args.password_file.read_text().strip() if args.password_file else None)
     print("Проверен полный учебный цикл и 13 разделов в двух размерах окна.")

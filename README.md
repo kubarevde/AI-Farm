@@ -1,4 +1,6 @@
-# AI Ферма · Audit & Hardening 0.8.1
+# AI Ферма · Advanced Environment 0.8.2
+
+0.8.2 переносит рабочие документы из SQLite в потоковое файловое хранилище и выносит обработку в ограниченные процессы. Обновление 0.8.1 переводит схему SQLite с 8 на 9. [Руководство 0.8.2](docs/ADVANCED-ENVIRONMENT-0.8.2.md) · [Результаты испытаний](docs/VERIFICATION.md)
 
 Инструкция по обновлению и откату в [отчёте проверки](docs/VERIFICATION.md).
 
@@ -103,14 +105,7 @@ Compose хранит базу в именованном томе `academy-data`.
 
 ## Резервная копия
 
-Для согласованной копии работающей базы используйте SQLite Backup API. Команды выполняются из рабочего каталога Compose. Укажите свободное имя для архивного файла.
-
-```sh
-docker compose exec -T academy python -c "import sqlite3; src=sqlite3.connect('/data/academy.sqlite3'); dst=sqlite3.connect('/data/academy-backup.sqlite3'); src.backup(dst); dst.close(); src.close()"
-docker compose cp academy:/data/academy-backup.sqlite3 ./academy-backup.sqlite3
-```
-
-На новом хосте для запуска из копии без Docker поместите её в новый пустой каталог под именем `academy.sqlite3` и запустите `python3 -m academy --data путь-к-каталогу`. Прерванные занятия отобразятся в журнале после запуска.
+Снимок схемы 9 включает SQLite и файлы рабочего пространства. Используйте `python3 -m academy.storage_admin backup --data data --archive /private/academy.tar`. Для восстановления выберите новый каталог. [Операционные команды и откат](docs/DEPLOYMENT.md)
 
 ## Проверка исходников
 

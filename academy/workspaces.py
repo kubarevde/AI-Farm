@@ -1,22 +1,25 @@
 """Persistent workspaces attached to the existing team DAG and operator gates."""
 from base64 import b64decode
 from binascii import Error as EncodingError
-from contextlib import closing
+from contextlib import closing, contextmanager
+from io import BytesIO
 from datetime import datetime, timedelta
 from hashlib import sha256
+import errno
+import os
+import time
+from uuid import uuid4
 import json
 import re
 
-from . import factory, router, router_context, teams
+from . import factory, router, router_context, teams, workspace_process
 from .management import Problem, string
 from .team_plan import compile_plan
-from .workspace_formats import FILE_LIMIT, ZIP_LIMIT, describe_docx, name_of, pack
-from .workspace_tools import TOOLS, text, verified_edit
+from .workspace_formats import FILE_LIMIT, name_of
+from .storage import MIB, stream_file
+from .workspace_tools import TOOLS
 
 UPLOAD_LIMIT = 4 * (FILE_LIMIT + 2) // 3 + 4096
-WORKSPACE_LIMIT = 24 * FILE_LIMIT
-INSTALL_LIMIT = 96 * FILE_LIMIT
-RESULT_LIMIT = ZIP_LIMIT + 128 * 1024
 
 
 def migrate(db):
@@ -46,7 +49,7 @@ def create(academy, req):
     requirements = string(req.get("requirements", "Проверить итог и приложить отчёт."), 1200)
     project = string(req.get("project", "AI Academy"), 100)
     seconds = router.limit(req, "max_seconds", 1800, 10, 3600)
-    maximum = router.limit(req, "max_bytes", WORKSPACE_LIMIT, FILE_LIMIT, WORKSPACE_LIMIT)
+    maximum = router.limit(req, "max_bytes", academy.storage.workspace_limit, FILE_LIMIT, academy.storage.workspace_limit)
     models=req.get("models",[])
     if (not isinstance(models,list) or len(models)>4 or
             any(not isinstance(model,str) or model not in academy.models for model in models)):
@@ -83,31 +86,34 @@ def files(db, key, kind=None):
         FROM workspace_files WHERE workspace=? AND (? IS NULL OR kind=?) ORDER BY id""",(key,kind,kind))]
 
 
-def store(db, academy, row, kind, entries, source=None):
-    key = row["id"]
-    sizes = [len(value) for value in entries.values()]
-    existing = db.execute("SELECT coalesce(sum(size),0) FROM workspace_files WHERE workspace=?",(key,)).fetchone()[0]
-    total = db.execute("SELECT coalesce(sum(size),0) FROM workspace_files").fetchone()[0]
-    if (max(sizes, default=0) > (FILE_LIMIT if kind=="source" else RESULT_LIMIT)
-            or existing + sum(sizes) > row["spec"]["max_bytes"] or total + sum(sizes) > INSTALL_LIMIT):
+def limits(db,academy,row,sizes):
+    key=row["id"]
+    existing=db.execute("SELECT coalesce(sum(size),0) FROM workspace_files WHERE workspace=?",(key,)).fetchone()[0]
+    total=db.execute("SELECT coalesce(sum(size),0) FROM workspace_files").fetchone()[0]
+    if (existing+sum(sizes)>min(row["spec"]["max_bytes"],academy.storage.workspace_limit)
+            or total+sum(sizes)>academy.storage.install_limit):
         raise Problem("Превышен лимит хранения рабочего пространства.",413)
+
+
+def attach(db,academy,row,kind,entries,source=None):
+    limits(db,academy,row,[entry.size for entry in entries.values()])
+    file_id=None
     for name,value in entries.items():
         name_of("results/"+name if kind=="working" else name)
-        db.execute("""INSERT INTO workspace_files(workspace,kind,name,version,source,size,sha256,created,content)
-                      VALUES(?,?,?,?,?,?,?,?,?)""",
-                   (key,kind,name,1 if kind=="source" else 2 if source else 1,source,
-                    len(value),sha256(value).hexdigest(),academy.clock().isoformat(),value))
+        file_id=db.execute("""INSERT INTO workspace_files(workspace,kind,name,version,source,size,sha256,created)
+                              VALUES(?,?,?,?,?,?,?,?)""",
+                           (row["id"],kind,name,2 if source else 1,source,value.size,value.sha256,
+                            academy.clock().isoformat())).lastrowid
+    return file_id
 
 
 def readable(db, key, file_id, kinds):
     if type(file_id) is not int:
         raise Problem("Требуется идентификатор файла.")
-    row = db.execute("SELECT * FROM workspace_files WHERE workspace=? AND id=?",(key,file_id)).fetchone()
+    row=db.execute("SELECT * FROM workspace_files WHERE workspace=? AND id=?",(key,file_id)).fetchone()
     if not row or row["kind"] not in kinds:
         raise Problem("Файл рабочего пространства не найден.",404)
-    if sha256(row["content"]).hexdigest() != row["sha256"]:
-        raise Problem("Контрольная сумма файла не совпадает.",409)
-    return row
+    return dict(row)
 
 
 def active(academy,row):
@@ -115,33 +121,75 @@ def active(academy,row):
         raise Problem("Рабочее пространство остановлено или срок истёк.",409)
 
 
-def upload(academy, req):
-    name = name_of(req.get("name"))
-    if "/" in name:
-        raise Problem("Исходный файл должен иметь простое имя.")
-    encoded = req.get("content")
+def upload(academy,req):
+    encoded=req.get("content")
     if not isinstance(encoded,str) or len(encoded)>UPLOAD_LIMIT:
-        raise Problem("Превышен лимит файла.",413)
+        raise Problem("Используйте потоковую загрузку для больших файлов.",413)
     try:
-        content = b64decode(encoded,validate=True)
+        content=b64decode(encoded,validate=True)
     except (EncodingError, ValueError) as exc:
         raise Problem("Ожидается файл в Base64.") from exc
-    with academy.transaction() as db:
-        w = get(db,req.get("id"))
-        row = teams.find(db,w["id"])
-        active(academy,row)
-        if w["plan"] or teams.nodes(db,w["id"])["propose"]["status"]=="running":
-            raise Problem("Список исходников зафиксирован предложенным планом.",409)
-        sources=files(db,w["id"],"source")
-        prior=next((f for f in sources if f["name"].casefold()==name.casefold()),None)
-        if prior and prior["sha256"]==sha256(content).hexdigest() and prior["name"]==name:
-            return {"id":prior["id"]}
-        if prior or len(sources)>=8 or sum(f["size"] for f in sources)+len(content)>4*FILE_LIMIT:
-            raise Problem("Имя уже занято или превышен лимит исходников.",409)
-        store(db,academy,row,"source",{name:content})
-        file_id = db.execute("SELECT last_insert_rowid()").fetchone()[0]
-        teams.event(db,academy,w["id"],"uploaded",name)
-    return {"id":file_id}
+    if len(content)>FILE_LIMIT:
+        raise Problem("Используйте потоковую загрузку для больших файлов.",413)
+    return upload_stream(academy,req.get("id"),req.get("name"),len(content),BytesIO(content))
+
+
+def upload_allowed(db,academy,key,name,size,digest=None):
+    w=get(db,key)
+    row=teams.find(db,w["id"])
+    active(academy,row)
+    if w["plan"] or teams.nodes(db,w["id"])["propose"]["status"]=="running":
+        raise Problem("Список исходников зафиксирован предложенным планом.",409)
+    sources=files(db,key,"source")
+    prior=next((f for f in sources if f["name"].casefold()==name.casefold()),None)
+    if prior and prior["name"]==name and size==prior["size"]:
+        if digest is None or digest==prior["sha256"]:
+            return row,prior["id"]
+    if prior:
+        raise Problem("Имя файла уже занято.",409)
+    if len(sources)>=academy.storage.count_limit or sum(f["size"] for f in sources)+size>academy.storage.sources_limit:
+        raise Problem("Превышен лимит исходников задачи.",413)
+    limits(db,academy,row,[size])
+    return row,None
+
+
+def upload_stream(academy,key,name,size,stream):
+    key=router.key(key)
+    name=name_of(name)
+    if "/" in name:
+        raise Problem("Исходный файл должен иметь простое имя.")
+    storage=academy.storage
+    if not 0<=size<=storage.file_limit:
+        raise Problem("Превышен лимит файла.",413)
+    with closing(academy.connect()) as db:
+        upload_allowed(db,academy,key,name,size)
+    try:
+        with storage.temporary(size,"upload") as folder:
+            item=stream_file(stream,size,folder/"upload",deadline=time.monotonic()+storage.upload_seconds)
+            with storage.guard():
+                with closing(academy.connect()) as db:
+                    _,prior=upload_allowed(db,academy,key,name,size,item.sha256)
+                if prior:
+                    return {"id":prior}
+                storage.publish(item)
+                try:
+                    with academy.transaction() as db:
+                        row,prior=upload_allowed(db,academy,key,name,size,item.sha256)
+                        if prior:
+                            return {"id":prior}
+                        fid=attach(db,academy,row,"source",{name:item})
+                        teams.event(db,academy,key,"uploaded",name)
+                except Problem:
+                    with closing(academy.connect()) as db:
+                        storage.prune(db,candidates=[item.sha256])
+                    raise
+    except TimeoutError as exc:
+        raise Problem("Истекло время передачи файла.",408) from exc
+    except OSError as exc:
+        if exc.errno not in (errno.ENOSPC,errno.EDQUOT):
+            raise
+        raise Problem("Хранилище исчерпано.",507) from exc
+    return {"id":fid}
 
 
 def suggest(goal, sources):
@@ -180,7 +228,7 @@ def prepare_plan(db, row, w, req):
     memories=router_context.memory(db,"developer",row["spec"]["project"],
                                    router_context.words(row["spec"]["goal"]),900,3)
     proposed={"tool":tool.contract(key),"inputs":inputs,"parameters":options,"skill_version":skill,
-              "memory":[m["id"] for m in memories], "verification":"docx-parts/v1" if key=="docx_replace" else "workspace-files/v1"}
+              "memory":[m["id"] for m in memories],"memory_policy":router_context.RELEVANCE_POLICY, "verification":"docx-parts/v1" if key=="docx_replace" else "workspace-files/v1"}
     return proposed
 
 
@@ -297,63 +345,7 @@ def approve(academy,req):
     return {"id":w["id"]}
 
 
-def execute(db, academy, row, w, node):
-    key = w["id"]
-    job = json.loads(w["plan"])
-    tool = job["tool"]["id"]
-    args = job["parameters"]
-    ids = job["inputs"]
-    stage = node["kind"]
-    original = [readable(db,key,fid,("source",)) for fid in ids]
-    inputs = [record["content"] for record in original]
-    if stage=="workspace_analyze":
-        result = {"files":[{"name":r["name"],"size":r["size"],"sha256":r["sha256"]} for r in original]}
-        if tool=="docx_replace":
-            structure=describe_docx(inputs[0])
-            result["document"]={"paragraphs_shown":len(structure["paragraphs"]),
-                                "tables_shown":len(structure["tables"]),"parts":len(structure["parts"])}
-        return result
-    if stage=="workspace_apply":
-        if job["skill_version"]:
-            registered=factory.get(db,job["skill_version"],approved=True)
-            output=factory.sandbox(json.loads(registered["code"]),
-                                   [{"before":text(inputs[0]),"after":text(inputs[1])}],academy.cancel)[0]
-            tool_ref="Skill Factory #" + str(job["skill_version"])
-        else:
-            output=TOOLS[tool].run(inputs,args)
-            tool_ref=tool + "/1"
-        created=output if TOOLS[tool].result=="files" else {"tool-report.json":teams.encode(output).encode()}
-        if not created:
-            raise Problem("Инструмент не вернул файлов.",409)
-        store(db,academy,row,"working",created,ids[0] if ids else None)
-        return {"tool":tool_ref,"outputs":sorted(created)}
-    working = files(db,key,"working")
-    output = {f["name"]:readable(db,key,f["id"],("working",))["content"] for f in working}
-    if stage=="workspace_verify":
-        acceptance=verified_edit(tool,inputs,args,output)
-        if tool=="text_compare" and json.loads(output["tool-report.json"])!=TOOLS[tool].run(inputs,args):
-            raise Problem("Результат Skill не совпал с независимым подсчётом.",409)
-        if tool=="checksum" and json.loads(output["tool-report.json"])["files"]!=[
-                {"sha256":r["sha256"],"bytes":r["size"]} for r in original]:
-            raise Problem("Инструмент вернул неверную контрольную сумму.",409)
-        acceptance.update(tool=tool,originals=ids,artifacts=[{k:f[k] for k in ("name","version","sha256","size")} for f in working])
-        store(db,academy,row,"report",{"verification.json":teams.encode(acceptance).encode()})
-        return acceptance
-    check=files(db,key,"report")[0]
-    report=readable(db,key,check["id"],("report",))["content"]
-    contents={"results/"+name:value for name,value in output.items()}
-    contents["verification.json"]=report
-    archive=pack(contents,compressed=False)
-    store(db,academy,row,"archive",{"workspace.zip":archive})
-    return {"sha256":sha256(archive).hexdigest(),"size":len(archive),"files":len(contents)}
-
-
-def step(academy,req):
-    key=router.key(req.get("id"))
-    node_id=req.get("node")
-    revision=req.get("revision")
-    if not isinstance(node_id,str) or type(revision) is not int:
-        raise Problem("Требуются этап и ревизия.")
+def claim(academy,key,node_id,revision):
     with academy.transaction() as db:
         w=get(db,key)
         row=teams.find(db,key)
@@ -362,20 +354,87 @@ def step(academy,req):
         active(academy,row)
         if node_id=="propose" or not w["approved"] or not node or row["revision"]!=revision or not teams.ready(academy,row,node,graph):
             raise Problem("Этап недоступен или ревизия устарела.",409)
-        db.execute("SAVEPOINT workspace_stage")
+        lease=uuid4().hex
+        job=json.loads(w["plan"])
+        if job["skill_version"] and node_id=="apply":
+            registered=factory.get(db,job["skill_version"],approved=True)
+            job["skill_code"]=registered["code"]
+        originals=[readable(db,key,fid,("source",)) for fid in job["inputs"]]
+        output=files(db,key,"working") if node_id in ("verify","export") else []
+        report=files(db,key,"report") if node_id=="export" else []
+        teams.acknowledge(db,academy,row,node,{"lease":lease},"running")
+    return lease,row,node,job,originals,output,report
+
+
+def running(academy,key,node_id):
+    if academy.cancel.is_set():
+        return False
+    with closing(academy.connect()) as db:
+        row=teams.find(db,key)
+        node=teams.nodes(db,key)[node_id]
+        return not teams.stopped(row,node) and academy.clock()<datetime.fromisoformat(row["deadline"])
+
+
+def finish(academy,key,node_id,lease,result,generated,kind,source,outcome):
+    storage=academy.storage
+    with storage.guard():
         try:
-            result=execute(db,academy,row,w,node)
-            active(academy,row)
-        except Problem as exc:
-            db.execute("ROLLBACK TO workspace_stage")
-            result={"error":str(exc)}
-            outcome="failed"
-        else:
-            outcome="done"
-        db.execute("RELEASE workspace_stage")
-        teams.acknowledge(db,academy,row,node,result,outcome)
-        teams.cancel_descendants(db,academy,row)
+            if generated:
+                sizes=[f.size for f in generated.values()]
+                with closing(academy.connect()) as db:
+                    limits(db,academy,teams.find(db,key),sizes)
+                for name,item in generated.items():
+                    name_of("results/"+name if kind=="working" else name)
+                    storage.publish(item)
+            with academy.transaction() as db:
+                row=teams.find(db,key)
+                graph=teams.nodes(db,key)
+                node=graph[node_id]
+                if node["status"]!="running" or node["result"]!={"lease":lease}:
+                    raise Problem("Этап больше не принадлежит этому процессу.",409)
+                if teams.stopped(row,node) or academy.cancel.is_set():
+                    result,outcome={"reason":"Выполнение остановлено."},"cancelled"
+                elif academy.clock()>=datetime.fromisoformat(row["deadline"]):
+                    result,outcome={"error":"Истёк срок рабочего пространства."},"failed"
+                elif generated:
+                    attach(db,academy,row,kind,generated,source)
+                teams.acknowledge(db,academy,row,node,result,outcome)
+                teams.cancel_descendants(db,academy,row)
+        finally:
+            if generated:
+                with closing(academy.connect()) as db:
+                    storage.prune(db,candidates=[item.sha256 for item in generated.values()])
     return {"status":outcome,"result":result}
+
+
+def step(academy,req):
+    key=router.key(req.get("id"))
+    node_id=req.get("node")
+    revision=req.get("revision")
+    if not isinstance(node_id,str) or type(revision) is not int:
+        raise Problem("Требуются этап и ревизия.")
+    with academy.storage.temporary(32*MIB,"worker") as folder:
+        lease,row,node,job,originals,working,report=claim(academy,key,node_id,revision)
+        try:
+            result,generated,kind=workspace_process.run(
+                academy.storage,folder,node_id,job,originals,working,report,
+                lambda:running(academy,key,node_id))
+            source=job["inputs"][0] if kind=="working" and job["inputs"] else None
+            return finish(academy,key,node_id,lease,result,generated,kind,source,"done")
+        except (Problem,OSError) as exc:
+            detail=str(exc) if isinstance(exc,Problem) else "Ошибка ввода-вывода рабочего процесса."
+            return finish(academy,key,node_id,lease,{"error":detail},{},None,None,"failed")
+
+
+def recover(db,academy):
+    pending=db.execute("""SELECT n.team,n.id FROM team_nodes n JOIN workspaces w ON w.id=n.team
+        WHERE n.status='running' AND n.id!='propose'""")
+    for item in pending.fetchall():
+        row=teams.find(db,item["team"])
+        node=teams.nodes(db,item["team"])[item["id"]]
+        state="cancelled" if teams.stopped(row,node) else "pending"
+        teams.acknowledge(db,academy,row,node,{"reason":"Локальный этап прерван. Требуется ручное продолжение."},state)
+        teams.cancel_descendants(db,academy,row)
 
 
 def stop(academy,req):
@@ -385,26 +444,33 @@ def stop(academy,req):
 
 
 def cleanup(academy,req):
-    with academy.transaction() as db:
-        w=get(db,req.get("id"))
-        row=teams.find(db,w["id"])
-        graph=teams.nodes(db,w["id"])
-        status=teams.status(academy,row,graph)
-        if graph["verify"]["status"]=="done" or status not in ("failed","cancelled","stopped","expired"):
-            raise Problem("Очистка черновиков доступна для незавершённых остановленных задач.",409)
-        removed=db.execute("DELETE FROM workspace_files WHERE workspace=? AND kind='working'",(w["id"],)).rowcount
-        if removed:
-            teams.event(db,academy,w["id"],"cleaned",f"Удалено черновиков: {removed}.")
+    with academy.storage.guard():
+        with academy.transaction() as db:
+            w=get(db,req.get("id"))
+            row=teams.find(db,w["id"])
+            graph=teams.nodes(db,w["id"])
+            status=teams.status(academy,row,graph)
+            if graph["verify"]["status"]=="done" or status not in ("failed","cancelled","stopped","expired"):
+                raise Problem("Очистка черновиков доступна для незавершённых остановленных задач.",409)
+            removed_objects=[f["sha256"] for f in files(db,w["id"],"working")]
+            removed=db.execute("DELETE FROM workspace_files WHERE workspace=? AND kind='working'",(w["id"],)).rowcount
+            if removed:
+                teams.event(db,academy,w["id"],"cleaned",f"Удалено черновиков: {removed}.")
+        with closing(academy.connect()) as db:
+            academy.storage.prune(db,candidates=removed_objects)
     return {"removed":removed}
 
 
-def download(academy,key,fid):
+@contextmanager
+def download(academy,key,fid,*,source=False):
     with closing(academy.connect()) as db:
         w=get(db,key)
         graph=teams.nodes(db,w["id"])
-        if graph["verify"]["status"]!="done":
+        if not source and graph["verify"]["status"]!="done":
             raise Problem("Файл доступен после независимой проверки.",404)
-        return dict(readable(db,w["id"],fid,("working","report","archive")))
+        item=readable(db,w["id"],fid,("source",) if source else ("working","report","archive"))
+    with academy.storage.read(item) as stream:
+        yield item,stream
 
 
 def report(academy,key):

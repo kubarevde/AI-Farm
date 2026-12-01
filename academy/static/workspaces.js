@@ -20,7 +20,7 @@ async function openWorkspace(id){
     <p>${esc(workspaceStatus[w.status])} · ${w.totals.calls} вызовов моделей · лимит ${w.spec.max_bytes} байт</p>
     ${!terminal?btn("ws_stop","Остановить поручение"):""}
     ${terminal&&w.status!=="done"&&!w.nodes.some(n=>n.id==="verify"&&n.status==="done")?btn("ws_clean","Очистить черновики"):""}
-    <h3>Исходные файлы</h3><ul>${inputs.map(f=>`<li>#${f.id} · ${esc(f.name)} · ${f.size} байт</li>`).join("")}</ul>
+    <h3>Исходные файлы</h3><ul>${inputs.map(f=>`<li>#${f.id} · <a href="/api/workspaces/${w.id}/sources/${f.id}">${esc(f.name)}</a> · ${f.size} байт</li>`).join("")}</ul>
     ${!terminal&&!plan?btn("ws_upload","Загрузить исходники"):""}
     ${!terminal&&!w.approved?btn("ws_plan",plan?"Изменить предложенный план":"Предложить план"):""}
     ${plan?`<h3>План</h3><p>${esc(plan.tool.title)} · ${esc(plan.tool.id)}/${plan.tool.version}
@@ -55,7 +55,7 @@ async function workspaceAction(op,id){
       formField("Лимит времени, секунд",'<input type="number" name="max_seconds" min="10" max="3600" value="1800" required>')+
       formField("Профиль для предложения плана",`<select name="model">${options(models,"")}</select>`)+
       formField("Лимит планирования, микродолл.",'<input type="number" name="max_cost_micro" min="0" max="1000000000" value="0" required>')+
-      formField("Лимит хранения, МиБ",'<input type="number" name="max_mib" min="1" max="24" value="24" required>'),
+      formField("Лимит хранения, МиБ",`<input type="number" name="max_mib" min="1" max="${state.storage_limits.workspace/1048576}" value="${state.storage_limits.workspace/1048576}" required>`),
       {id:newRunId(),project:form.project});
   }
   const w=currentWorkspace;
@@ -110,13 +110,14 @@ async function workspaceSubmit(op,params){
   }
   if(op==="ws_upload"){
     const files=document.querySelector("#editor form").elements.files.files;
-    if(files.length>8||Array.from(files).some(f=>f.size>1048576))throw new Error("До восьми файлов по одному МиБ.");
+    const limits=state.storage_limits;
+    if(files.length>limits.count||Array.from(files).some(f=>f.size>limits.file))throw new Error("Превышен лимит загрузки.");
     for(const file of files){
-      const bytes=new Uint8Array(await file.arrayBuffer());
-      let raw="";
-      for(let i=0;i<bytes.length;i+=32768)raw+=String.fromCharCode(...bytes.subarray(i,i+32768));
-      await factoryRequest("/api/workspaces/upload",{id:params.id,name:file.name,content:btoa(raw)});
+      await api("/api/workspaces/upload-file",{method:"POST",
+        headers:{"Content-Type":"application/octet-stream","X-Academy-Request":"manual",
+          "X-Workspace-Id":params.id,"X-Workspace-Filename":encodeURIComponent(file.name)},body:file});
     }
+
   }else{
     const fields=Object.entries(params);
     const files=fields.filter(([k])=>k.startsWith("file_")).map(([,v])=>Number(v));

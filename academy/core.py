@@ -9,10 +9,11 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from . import providers, engine, trials, modules, factory, spending, router, selfdev, teams
+from . import providers, engine, trials, modules, factory, spending, router, router_context, selfdev, teams
 from .curriculum import LESSONS, assignment, exercise, grade, solve
-from .learning import migrate, context_for, metrics, observations, record_event, comparison
+from .learning import RECENT_MEMORY_POLICY, migrate, context_for, metrics, observations, record_event, comparison
 from .management import Problem, string
+from .storage import Storage
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS runs (
@@ -46,6 +47,7 @@ class Academy:
     def __init__(self, folder, clock=now):
         self.path = Path(folder) / "academy.sqlite3"
         self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.storage = Storage(self.path.parent)
         self.clock = clock
         self.zone = ZoneInfo(os.getenv("ACADEMY_TZ", "Asia/Novosibirsk"))
         self.daily = integer("ACADEMY_DAILY_TOKENS", 16000, 1, 100000000)
@@ -59,8 +61,8 @@ class Academy:
         with closing(self.connect()) as db:
             db.execute("PRAGMA journal_mode=WAL")
             db.executescript(SCHEMA)
-        with self.transaction() as db:
-            migrate(db)
+        with self.storage.guard(), self.transaction() as db:
+            migrate(db,self.storage)
             if db.execute("SELECT paused FROM switches").fetchone()[0]:
                 self.cancel.set()
 
@@ -79,7 +81,10 @@ class Academy:
 
     def recover(self):
         # Вызывается только владельцем межпроцессной блокировки сервера.
-        with self.transaction() as db:
+        from . import workspaces
+        with self.storage.guard(), self.transaction() as db:
+            self.storage.prune(db,staging=True)
+            workspaces.recover(db,self)
             interrupted = db.execute("""UPDATE runs SET status='interrupted', finished=?, note='Сервер был остановлен. Запрос не повторялся.'
                           WHERE status='running'""", (self.clock().isoformat(),))
 
@@ -131,7 +136,8 @@ class Academy:
                     money_used=db.execute("SELECT coalesce(sum(cost_micro),0) FROM runs WHERE day=?",(day,)).fetchone()[0])
         return dict(roles={k: dict(zip(("name","focus","lesson","rule"), v)) for k,v in LESSONS.items()}, models=self.models,
                     runs=runs, skills=skills, counts=counts, programs=programs, memory=memory, competencies=competencies,
-                    events=events, paused=paused, development=development, teams=team_directory, workspaces=workspace_directory, tools=tools, source_proposals=suggestions, series=series, examples=examples, modules={r:modules.catalog(r) for r in LESSONS}, comparisons=pairs, limits=limits, budget=dict(used=usage, limit=self.daily, output=self.output, timeout=self.timeout, timezone=str(self.zone)))
+                    events=events, paused=paused, development=development, teams=team_directory, workspaces=workspace_directory,
+                    storage_limits=dict(file=self.storage.file_limit,count=self.storage.count_limit,workspace=self.storage.workspace_limit), tools=tools, source_proposals=suggestions, series=series, examples=examples, modules={r:modules.catalog(r) for r in LESSONS}, comparisons=pairs, limits=limits, budget=dict(used=usage, limit=self.daily, output=self.output, timeout=self.timeout, timezone=str(self.zone)))
 
     def run_detail(self, key):
         with closing(self.connect()) as db:
@@ -294,7 +300,7 @@ class Academy:
                 if not db.execute("SELECT 1 FROM practice_evidence e JOIN runs t ON t.id=e.run JOIN runs b ON b.id=? WHERE e.skill=? AND t.project=b.project AND t.level=b.level AND t.rowid>b.rowid",
                                   (baseline,skill["id"])).fetchone():
                     raise Problem("Нужен навык из практики, пройденной после базового замера.",409)
-                if json.loads(old["controls"])!=controls:
+                if {k:v for k,v in json.loads(old["controls"]).items() if k!="memory_policy"}!=controls:
                     raise Problem("Изменились параметры контроля. Нужен новый базовый замер.",409)
                 data = json.loads(old["payload"])
             if trial is not None:
@@ -353,6 +359,9 @@ class Academy:
                 messages,memory=selfdev.generate(db,design_row,role)
                 data={"selfdev_job":job_id}
                 skill=None
+            controls["memory_policy"] = (
+                router_context.RELEVANCE_POLICY if route_plan or mode=="team" else
+                "engineering-recent/v1" if design_row else RECENT_MEMORY_POLICY if memory else "none")
             # Резерв до отправки. При неопределённом результате резерв остаётся списанным.
             input_bytes=len(json.dumps(messages,ensure_ascii=False).encode())
             units = 0 if model == "simulator" else input_bytes + 128 + output

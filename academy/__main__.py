@@ -3,19 +3,21 @@ import argparse
 import base64
 import hmac
 import secrets
+import shutil
 from contextlib import closing
 import fcntl
 import json
 import os
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, quote, urlsplit
+from urllib.parse import parse_qs, quote, unquote, urlsplit
 
 from . import engine, trials, factory, source_review, router, selfdev, teams, workspaces
 from .curriculum import LESSONS
 from .management import string
 from .core import Academy, Problem
 from .management import manage
+from .storage import open_regular
 
 STATIC = Path(__file__).with_name("static")
 ASSETS = {"/workspaces.js": ("workspaces.js","text/javascript"), "/teams.js": ("teams.js","text/javascript"), "/selfdev.js": ("selfdev.js","text/javascript"), "/factory.js": ("factory.js","text/javascript"), "/engine.js": ("engine.js","text/javascript"), "/sections.js": ("sections.js","text/javascript"), "/": ("index.html","text/html"), "/app.js": ("app.js","text/javascript"), "/style.css": ("style.css","text/css")}
@@ -55,12 +57,12 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         return False
 
-    def write(self, status, data, content_type="application/json", attachment=None):
+    def write(self, status, data, content_type="application/json", attachment=None, size=None):
         if content_type == "application/json":
             data = json.dumps(data,ensure_ascii=False).encode()
         self.send_response(status)
         self.send_header("Content-Type", content_type+"; charset=utf-8")
-        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Content-Length", str(len(data) if size is None else size))
         if attachment:
             self.send_header("Content-Disposition","attachment; filename*=UTF-8''"+quote(attachment,safe=""))
         self.send_header("Cache-Control", "no-store")
@@ -68,8 +70,11 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Security-Policy","default-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'")
         self.end_headers()
         try:
-            self.wfile.write(data)
-        except (BrokenPipeError, ConnectionResetError):
+            if size is None:
+                self.wfile.write(data)
+            else:
+                shutil.copyfileobj(data,self.wfile,length=1024**2)
+        except (BrokenPipeError, ConnectionResetError, TimeoutError):
             pass
 
     def do_GET(self):
@@ -89,13 +94,15 @@ class Handler(BaseHTTPRequestHandler):
             if path=="/api/workspace-tools":
                 return self.write(200,[tool.contract(key) for key,tool in workspaces.TOOLS.items()])
             if path.startswith("/api/workspaces/"):
-                key,sep,file_id=path.removeprefix("/api/workspaces/").partition("/files/")
+                suffix=path.removeprefix("/api/workspaces/")
+                source="/sources/" in suffix
+                key,sep,file_id=suffix.partition("/sources/" if source else "/files/")
                 if not sep:
                     return self.write(200,workspaces.report(service,key))
                 if not file_id.isascii() or not file_id.isdecimal() or len(file_id)>18:
                     raise Problem("Идентификатор файла недопустим.",404)
-                item=workspaces.download(service,key,int(file_id))
-                return self.write(200,item["content"],"application/octet-stream",attachment=item["name"])
+                with workspaces.download(service,key,int(file_id),source=source) as (item,stream):
+                    return self.write(200,stream,"application/octet-stream",attachment=item["name"],size=item["size"])
             if path.startswith("/api/team-suites/"):
                 return self.write(200,teams.suite_report(service,path.removeprefix("/api/team-suites/")))
             if path.startswith("/api/teams/"):
@@ -154,14 +161,23 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         try:
-            if self.path != "/api/runs" and self.path!="/api/tools/run" and self.path not in ("/api/tasks","/api/tasks/step","/api/tasks/stop") and self.path not in ("/api/selfdev","/api/selfdev/check","/api/selfdev/decision") and self.path not in TEAM_POST and self.path not in WORKSPACE_POST and not self.path.startswith("/api/actions/"):
+            if self.path != "/api/workspaces/upload-file" and self.path != "/api/runs" and self.path!="/api/tools/run" and self.path not in ("/api/tasks","/api/tasks/step","/api/tasks/stop") and self.path not in ("/api/selfdev","/api/selfdev/check","/api/selfdev/decision") and self.path not in TEAM_POST and self.path not in WORKSPACE_POST and not self.path.startswith("/api/actions/"):
                 raise Problem("Страница не найдена.",404)
             origin = self.headers.get("Origin")
             if origin and urlsplit(origin).netloc != self.headers.get("Host"):
                 raise Problem("Источник запроса не совпадает с адресом панели.",403)
-            if self.headers.get_content_type() != "application/json" or self.headers.get("X-Academy-Request") != "manual":
-                raise Problem("Ожидается ручной JSON-запрос.",415)
-            length = int(self.headers.get("Content-Length",0))
+            raw=self.path=="/api/workspaces/upload-file"
+            kind="application/octet-stream" if raw else "application/json"
+            if self.headers.get_content_type() != kind or self.headers.get("X-Academy-Request") != "manual":
+                raise Problem("Ожидается ручной запрос с корректным типом данных.",415)
+            sizes=self.headers.get_all("Content-Length",[])
+            if self.headers.get("Transfer-Encoding") or len(sizes)!=1 or not sizes[0].isascii() or not sizes[0].isdecimal() or len(sizes[0])>10:
+                raise Problem("Требуется одно корректное поле Content-Length.",411)
+            length=int(sizes[0])
+            if raw:
+                name=unquote(self.headers.get("X-Workspace-Filename",""),errors="strict")
+                result=workspaces.upload_stream(self.server.academy,self.headers.get("X-Workspace-Id"),name,length,self.rfile)
+                return self.write(200,result)
             limit = workspaces.UPLOAD_LIMIT if self.path=="/api/workspaces/upload" else 8192
             if not 0 < length <= limit:
                 raise Problem("Недопустимый размер запроса.",413)
@@ -215,6 +231,7 @@ def main():
     p.add_argument("--host",default="127.0.0.1")
     p.add_argument("--port",type=int,default=8765)
     p.add_argument("--data",default=os.getenv("ACADEMY_DATA","data"))
+    p.add_argument("--require-auth",action="store_true",default=os.getenv("ACADEMY_REQUIRE_AUTH")=="1")
     args = p.parse_args()
     os.umask(0o077)
     folder = Path(args.data)
@@ -227,14 +244,20 @@ def main():
         service = Academy(folder)
         with ThreadingHTTPServer((args.host,args.port),Handler) as server:
             server.panel_auth = None
-            if args.host not in ("localhost", "127.0.0.1"):
+            if args.require_auth or args.host not in ("localhost", "127.0.0.1"):
                 password_file = folder / ".panel-password"
-                if not password_file.exists():
+                try:
                     with password_file.open("x") as output:
                         output.write(secrets.token_urlsafe(32))
-                if password_file.is_symlink() or password_file.stat().st_mode & 0o077:
-                    p.exit(1, "Требуется приватный файл .panel-password с правами 0600.\n")
-                password = password_file.read_bytes().strip()
+                except FileExistsError:
+                    pass
+                try:
+                    with open_regular(password_file) as secret:
+                        if os.fstat(secret.fileno()).st_mode & 0o077:
+                            p.exit(1, "Требуется приватный файл .panel-password с правами 0600.\n")
+                        password=secret.read(257).strip()
+                except Problem:
+                    p.exit(1,"Пароль панели должен храниться в обычном приватном файле.\n")
                 if len(password) < 32 or len(password) > 256:
                     p.exit(1, "Некорректный пароль панели.\n")
                 server.panel_auth = b"Basic " + base64.b64encode(b"operator:" + password)

@@ -101,7 +101,8 @@ class WorkspaceTests(unittest.TestCase):
         self.assertEqual(self.step(key,"analyze")["status"],"done")
         self.assertEqual(self.step(key,"apply")["status"],"done")
         with self.assertRaises(Problem):
-            workspaces.download(self.a,key,original+1)
+            with workspaces.download(self.a,key,original+1):
+                pass
         self.a=Academy(self.folder)
         self.a.recover()
         with self.assertRaises(Problem):
@@ -111,13 +112,14 @@ class WorkspaceTests(unittest.TestCase):
         report=workspaces.report(self.a,key)
         self.assertEqual(report["status"],"done")
         files={f["name"]:f for f in report["files"]}
-        final=workspaces.download(self.a,key,files["workspace.zip"]["id"])["content"]
+        with workspaces.download(self.a,key,files["workspace.zip"]["id"]) as (_,stream):
+            final=stream.read()
         self.assertEqual(hashlib.sha256(final).hexdigest(),files["workspace.zip"]["sha256"])
         package=unpack(final)
         edited=unpack(package["results/result.docx"])
         self.assertEqual(edited.pop(MAIN),source.pop(MAIN).replace("Оценка: 7".encode(),"Оценка: 8".encode()))
         self.assertEqual(edited,source)
-        self.assertEqual(len([e for e in report["events"] if e["detail"]=="apply"]),1)
+        self.assertEqual(len([e for e in report["events"] if e["detail"]=="apply" and e["action"]=="done"]),1)
 
     def test_independent_verification_rejects_part_and_format_damage(self):
         original=pack(fixture_parts())
@@ -158,7 +160,8 @@ class WorkspaceTests(unittest.TestCase):
             with self.assertRaises(Problem):
                 workspaces.plan(self.a,{"id":key,"tool":tool})
         with self.assertRaises(Problem):
-            workspaces.download(self.a,key,secret)
+            with workspaces.download(self.a,key,secret):
+                pass
 
     def test_stop_and_space_limits(self):
         key=self.new(max_bytes=1048576)

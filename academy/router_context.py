@@ -5,6 +5,8 @@ import re
 from .curriculum import LESSONS, assignment, solve
 from . import factory
 
+RELEVANCE_POLICY="verified-lexical/v1"
+
 WORDS=re.compile(r"[^\W\d_]{3,}",re.UNICODE)
 
 
