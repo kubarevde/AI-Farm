@@ -17,11 +17,20 @@ from test_orchestration import example
 KEY="browser-fixture-credential"
 
 
-def server(folder):
+def server(folder, curriculum=False):
     from academy import __main__, core
     gateway=Fixture(KEY)
     gateway.reply=lambda value: example() if "operations" in value else (
         {"ids":core.solve("planner",value["input"]),"method":"Сверить зависимости"} if "input" in value else {"value":"7","citation":1})
+    if curriculum:
+        def reply(data):
+            if "input" not in data:
+                return {"value":"7","citation":1}
+            ids=core.solve("clerk",data["input"])
+            if data["input"]["records"][0]["id"].startswith("K-") and data["model_role"]=="student" and not data["prior_method"]:
+                ids=["fixture deliberate miss"]
+            return {"ids":ids,"method":"Проверить подпись, пределы изменений и кратности строк."}
+        gateway.reply=reply
     sys.argv=["academy","--data",folder,"--host","127.0.0.1","--port","0","--require-auth"]
     with fixtures({"models.browser.example":gateway}),patch.object(__main__,"Academy",
                 side_effect=lambda path:core.Academy(path,clock=lambda:datetime(2026,12,1,12,tzinfo=timezone.utc))):

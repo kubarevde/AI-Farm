@@ -20,8 +20,8 @@ def inspect(path):
     with closing(sqlite3.connect(path.resolve().as_uri()+"?mode=ro",uri=True)) as db:
         db.execute("PRAGMA trusted_schema=OFF")
         schema=db.execute("PRAGMA user_version").fetchone()[0]
-        if schema not in (8,9,10,11,12):
-            raise Problem("Поддерживаются снимки SQLite схемы 8–12.")
+        if schema not in (8,9,10,11,12,13):
+            raise Problem("Поддерживаются снимки SQLite схемы 8–13.")
         if db.execute("PRAGMA integrity_check").fetchall()!=[("ok",)] or db.execute("PRAGMA foreign_key_check").fetchone():
             raise Problem("Повреждена база снимка.")
         objects={}

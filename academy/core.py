@@ -9,7 +9,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from . import admission, api_manager, orchestration, providers, engine, trials, modules, factory, spending, router, router_context, selfdev, teams
+from . import control_center, admission, api_manager, orchestration, providers, engine, trials, modules, factory, spending, router, router_context, selfdev, teams
 from .curriculum import LESSONS, assignment, exercise, grade, solve
 from .learning import RECENT_MEMORY_POLICY, migrate, context_for, metrics, observations, record_event, comparison
 from .management import Problem, string
@@ -60,6 +60,7 @@ class Academy:
         self.farm_money=next(iter(legacy_budget),integer("ACADEMY_FARM_DAILY_USD_MICRO",1000000,1,10**11))
         self.farm_monthly=integer("ACADEMY_FARM_MONTHLY_USD_MICRO",10000000,1,10**12)
         self.cancel = threading.Event()
+        self.network_cancel = threading.Event()
         self.route_cancel = threading.Event()
         self.team_cancel = threading.Event()
         with closing(self.connect()) as db:
@@ -69,6 +70,8 @@ class Academy:
             migrate(db,self.storage)
             if db.execute("SELECT paused FROM switches").fetchone()[0]:
                 self.cancel.set()
+            if db.execute("PRAGMA user_version").fetchone()[0] >= 13 and control_center.gate(db):
+                self.network_cancel.set()
 
         api_manager.reload(self)
 
@@ -103,6 +106,7 @@ class Academy:
                           WHERE status='running'""", (self.clock().isoformat(),))
 
             api_manager.recover(db,self)
+            control_center.recover(db)
             selfdev.recover(db,self)
             teams.recover(db,self)
             if interrupted.rowcount:
@@ -113,7 +117,7 @@ class Academy:
         with closing(self.connect()) as db:
             runs = [dict(r) for r in db.execute("SELECT id,role,mode,model,label,status,started,units,metering,skill_used,note,level,module,job_role,baseline,retry_of,metrics FROM runs ORDER BY rowid DESC LIMIT 100")]
             for item in runs:
-                if item["mode"] in ("trial","routed","selfdev","team"): item["note"]="Отчёт доступен в Self-Development." if item["mode"]=="selfdev" else "Закрытое контрольное задание."
+                if item["mode"] in ("trial","routed","selfdev","team","cycle"): item["note"]="Отчёт доступен в Self-Development." if item["mode"]=="selfdev" else "Закрытое контрольное задание."
             skills = [dict(r) for r in db.execute("SELECT * FROM skills ORDER BY id DESC LIMIT 200")]
             usage = db.execute("SELECT coalesce(sum(units),0) FROM runs WHERE day=?", (day,)).fetchone()[0]
             counts = dict(db.execute("SELECT status,count(*) FROM runs GROUP BY status").fetchall())
@@ -149,7 +153,7 @@ class Academy:
                     timeout=min(self.timeout,c.get("timeout",self.timeout)),output=min(self.output,c.get("output",self.output)),
                     cooldown=cooldown[0] if cooldown else None,money_limit=c.get("daily_usd_micro"),
                     money_used=db.execute("SELECT coalesce(sum(cost_micro),0) FROM runs WHERE day=?",(day,)).fetchone()[0])
-        return dict(provider_manager=api_manager.summary(self),roles={k: dict(zip(("name","focus","lesson","rule"), v)) for k,v in LESSONS.items()}, models=self.models,
+        return dict(provider_manager=api_manager.summary(self),control_center=control_center.view(self),roles={k: dict(zip(("name","focus","lesson","rule"), v)) for k,v in LESSONS.items()}, models=self.models,
                     runs=runs, skills=skills, counts=counts, programs=programs, memory=memory, competencies=competencies,
                     events=events, paused=paused, development=development, teams=team_directory, workspaces=workspace_directory,
                     storage_limits=dict(file=self.storage.file_limit,count=self.storage.count_limit,workspace=self.storage.workspace_limit), tools=tools, source_proposals=suggestions, series=series, examples=examples, modules={r:modules.catalog(r) for r in LESSONS}, comparisons=pairs, limits=limits, budget=dict(used=usage, limit=self.daily, output=self.output, timeout=self.timeout, timezone=str(self.zone)))
@@ -166,12 +170,12 @@ class Academy:
             result["context"] = json.loads(result["context"])
             result["metrics"] = json.loads(result["metrics"]) if result["metrics"] else None
             result["expected"] = solve(result["role"], result["payload"]) if result["mode"] not in ("factory_design","selfdev","workspace_plan","dynamic") else None
-            if result["mode"] in ("trial","routed","team","workspace_plan","dynamic"):
+            if result["mode"] in ("trial","routed","team","workspace_plan","dynamic","cycle"):
                 # Оператор видит оценки. Материалы закрытой серии остаются в локальном аудите.
                 result.update(payload={},answer=None,expected=None,note="Закрытое контрольное задание.")
             return result
 
-    def run(self, req, *, routed=None, team=None, diagnostic=None):
+    def run(self, req, *, routed=None, team=None, diagnostic=None, cycle=None):
         trial=None
         if req.get("slot") is not None:
             if set(req)-{"id","slot"}:
@@ -182,8 +186,10 @@ class Academy:
                      module=trial["module"],level=trial["level"],job_role="executor")
         configs,models=self.registry_state
         role, mode, model = (req.get(k) for k in ("role","mode","model"))
-        if not all(isinstance(x,str) for x in (role, mode, model)) or role not in LESSONS or mode not in ("practice","exam","baseline","followup","diagnostic","trial","factory_design","routed","selfdev","team","workspace_plan","dynamic") or model not in models:
+        if not all(isinstance(x,str) for x in (role, mode, model)) or role not in LESSONS or mode not in ("practice","exam","baseline","followup","diagnostic","trial","factory_design","routed","selfdev","team","workspace_plan","dynamic","cycle") or model not in models:
             raise Problem("Проверьте роль, режим занятия и модель.")
+        if (mode=="cycle")!=(cycle is not None):
+            raise Problem("Запускайте этап из учебной сессии.")
         if (mode=="routed")!=(routed is not None):
             raise Problem("Используйте маршрут задачи для управляемого запуска.")
         if mode in ("team","workspace_plan","dynamic") and team is None:
@@ -224,6 +230,8 @@ class Academy:
             signature=json.dumps([signature,routed,req["position"]])
         if diagnostic is not None:
             signature=json.dumps([signature,"diagnostic-plan",diagnostic])
+        if cycle is not None:
+            signature=json.dumps([signature,"academy-cycle",cycle,model])
         if team is not None:
             signature=json.dumps([signature,team])
         env=trials.environment(self,model)
@@ -239,6 +247,14 @@ class Academy:
                 if tuple(prior)[:3] != (role,mode,source) or (prior["request_key"] and prior["request_key"] != signature):
                     raise Problem("Идентификатор уже относится к другому занятию.",409)
                 return {"id":key,"status":prior["status"]}
+            cycle_plan=None
+            if model!="simulator":
+                if control_center.gate(db):
+                    raise Problem("Внешние вызовы остановлены оператором.",409)
+                stop_signal=control_center.ExternalStop(stop_signal,self.network_cancel)
+            if cycle:
+                cycle_plan=control_center.authorize(db,self,cycle,model)
+                stop_signal=control_center.Stop(self,cycle_plan[0]["id"],stop_signal)
             if diagnostic is not None and (mode!="diagnostic" or api_manager.encode(trials.environment(self,model))!=diagnostic):
                 raise Problem("Профиль изменился. Подготовьте новый план диагностики.",409)
             if config.get("managed"):
@@ -297,7 +313,8 @@ class Academy:
                 raise Problem("Выбор черновика доступен для экзамена.")
             if mode=="exam":
                 skill = db.execute("""SELECT s.* FROM skills s JOIN runs r ON r.id=s.created_run
-                    WHERE s.role=? AND s.module=? AND r.level=? AND (? IS NULL OR s.id=?) ORDER BY s.id DESC LIMIT 1""",(role,module,level,target_skill,target_skill)).fetchone()
+                    WHERE s.role=? AND s.module=? AND r.level=? AND (? IS NULL OR s.id=?)
+                    AND coalesce(json_extract(r.environment,'$.evaluation_kind'),'model')!='fixture' ORDER BY s.id DESC LIMIT 1""",(role,module,level,target_skill,target_skill)).fetchone()
                 if not skill:
                     raise Problem("Для экзамена нужен новый черновик с практики этого уровня.",409)
             memory = context_for(db,role,project)
@@ -318,7 +335,7 @@ class Academy:
                 correction = old["note"]
             if baseline and mode!="followup":
                 raise Problem("Парный замер доступен только после базового.")
-            if mode in ("baseline","diagnostic"):
+            if mode in ("baseline","diagnostic","cycle"):
                 skill, memory = None,[]
             if mode=="followup":
                 old = db.execute("SELECT * FROM runs WHERE id=?",(baseline,)).fetchone()
@@ -352,6 +369,11 @@ class Academy:
                 timeout=min(timeout,remaining)
                 if timeout<=0:
                     raise Problem("Срок задачи истёк.",409)
+            if cycle_plan:
+                session,unit,attempt,data,cycle_messages,preview=cycle_plan
+                env=preview["environment"]
+                controls.update(environment=env,wire_sha256=preview["wire_hash"],academy_stage=attempt["stage"],
+                                skill=preview["skill"],tool=preview["tool"])
             expected=json.loads(trial["expected"]) if trial is not None and trial["expected"] is not None else [] if mode=="dynamic" else solve(role,data)
             tool_seconds=0
             if tool:
@@ -367,6 +389,8 @@ class Academy:
                     data=engine.remedial(role,module,level,recent["issue"],data)
                     expected=solve(role,data)
             messages = None if mode=="dynamic" else providers.messages(role,data,skill["method"] if skill else None,memory,correction,program["goal"] if program and mode=="practice" else None,job_role)
+            if cycle_plan:
+                messages=cycle_messages
             if mode=="dynamic":
                 messages=team_plan["messages"]
                 data={"task":team[0],"node":team[1],"version":team[2],"wire_sha256":team_plan["identity"]["sha256"]}
@@ -411,7 +435,9 @@ class Academy:
             per_used = db.execute("SELECT coalesce(sum(units),0) FROM runs WHERE day=? AND model=?",(day,model)).fetchone()[0]
             if units and per_used+units>config.get("daily",self.daily):
                 raise Problem("Недостаточный остаток бюджета выбранного API.",409)
-            cost=spending.reserve(db,config,day,max(0,units-output),output,source=source)
+            cost=spending.reserve(db,config,day,max(0,units-output),output,source=source,project=project,monthly=self.farm_monthly)
+            if cycle_plan:
+                timeout=min(timeout,control_center.guard(db,self,session,unit,units,cost,attempt["stage"]))
             if config.get("managed"):
                 api_manager.reserve(db,self,config,model,project,day,units,cost)
             if route_plan:
@@ -432,12 +458,17 @@ class Academy:
                        (json.dumps(controls),project,level,retry_of,baseline,json.dumps([m["id"] for m in memory]),skill["id"] if skill else None,signature,key))
             db.execute("UPDATE runs SET module=?,job_role=?,slot=?,environment=?,prompt_hash=?,tool_version=?,cost_micro=? WHERE id=?",
                        (module,job_role,req.get("slot"),json.dumps(env),engine.digest(messages),tool["id"] if tool else None,cost,key))
+            if cycle_plan:
+                control_center.record(db,attempt,key)
             if route_plan:
                 db.execute("INSERT INTO route_steps VALUES(?,?,?,?,?,?,?,?,?)",(key,route_task["id"],route_plan["part"],
                     route_plan["reason"],route_plan["provider"],route_plan["capacity"],input_bytes,json.dumps(memory,ensure_ascii=False),
                     json.dumps({"timeout":timeout,"output":output,"reserved_tokens":units,"reserved_cost_micro":cost})))
             if team_plan:
                 teams.record_attempt(db,self,team_row,team_node,key,model,input_bytes)
+            if cycle_plan:
+                db.execute("UPDATE runs SET skill_id=?,tool_version=?,context=? WHERE id=?",
+                           (preview["skill"],preview["tool"],json.dumps(preview["memory"]),key))
             if mode=="dynamic":
                 db.execute("INSERT INTO model_leases VALUES(?,?,?)",(key,team[0],json.dumps(team_node["lineage"])))
                 db.execute("UPDATE dynamic_previews SET used=? WHERE id=?",(start.isoformat(),key))
@@ -465,7 +496,7 @@ class Academy:
         answer = None
         usage = None
         try:
-            reply = providers.invoke(dict(model=model, role=role, data=data, messages=messages, output_limit=output, timeout=timeout, config=config, cancel=stop_signal, factory_design=need is not None, workspace_fixture=team_plan["fixture"] if mode in ("workspace_plan","dynamic") else None, wire_hash=team_plan["identity"]["sha256"] if mode=="dynamic" else None, selfdev_base=design_row["base"] if design_row and model=="simulator" else None))
+            reply = providers.invoke(dict(model=model, role=role, data=data, messages=messages, output_limit=output, timeout=timeout, config=config, cancel=stop_signal, factory_design=need is not None, workspace_fixture=team_plan["fixture"] if mode in ("workspace_plan","dynamic") else None, wire_hash=controls.get("wire_sha256") if mode in ("dynamic","cycle") else None, selfdev_base=design_row["base"] if design_row and model=="simulator" else None))
             answer, usage = reply["answer"], reply["usage"]
             passed,note = grade(expected,answer) if mode not in ("workspace_plan","dynamic") else (isinstance(answer,dict),"Предложение модели сохранено для проверки контракта.")
             if design_row:
@@ -481,6 +512,8 @@ class Academy:
                     passed,note=True,"Подготовлен черновик программы. Требуются испытания и утверждение."
                 except ValueError:
                     passed,note=False,"Ответ не соответствует языку line-delta/v1."
+            if passed and cycle_plan and attempt["stage"]=="teach" and not control_center.valid_method(answer):
+                passed,note=False,"Требуется воспроизводимая методика без идентификаторов упражнений."
             if passed and mode == "practice":
                 method = answer.get("method")
                 if not isinstance(method,str) or not 1 <= len(method.strip()) <= 800:
@@ -497,7 +530,7 @@ class Academy:
         except RuntimeError as exc:
             status,note = "error", str(exc)
         with self.transaction() as db:
-            stopped=stop_signal.is_set(db) if mode=="dynamic" or config.get("managed") else stop_signal.is_set()
+            stopped=stop_signal.is_set(db) if mode in ("dynamic","cycle") or model!="simulator" else stop_signal.is_set()
             if stopped:
                 status,note,measured="stopped","Остановлено оператором.",None
             if cooldown:
@@ -532,6 +565,8 @@ class Academy:
             if team_plan:
                 teams.model_outcome(db,self,team[0],team[1],key)
             completed=db.execute("SELECT * FROM runs WHERE id=?",(key,)).fetchone()
+            if cycle_plan:
+                control_center.finish(db,self,session,unit,attempt,completed)
             status=completed["status"]
             if status=="failed" and mode=="practice":
                 engine.repeated_error(db,completed)

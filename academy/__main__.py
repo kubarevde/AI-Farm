@@ -12,7 +12,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, quote, unquote, urlsplit
 
-from . import engine, trials, factory, source_review, router, selfdev, teams, workspaces, bundle_control, orchestration, api_manager
+from . import engine, trials, factory, source_review, router, selfdev, teams, workspaces, bundle_control, orchestration, api_manager, control_center
 from .curriculum import LESSONS
 from .management import string
 from .core import Academy, Problem
@@ -20,7 +20,7 @@ from .management import manage
 from .storage import open_regular
 
 STATIC = Path(__file__).with_name("static")
-ASSETS = {"/api-manager.js": ("api-manager.js","text/javascript"),"/workspaces.js": ("workspaces.js","text/javascript"), "/teams.js": ("teams.js","text/javascript"), "/selfdev.js": ("selfdev.js","text/javascript"), "/factory.js": ("factory.js","text/javascript"), "/engine.js": ("engine.js","text/javascript"), "/sections.js": ("sections.js","text/javascript"), "/": ("index.html","text/html"), "/app.js": ("app.js","text/javascript"), "/style.css": ("style.css","text/css")}
+ASSETS = {"/control-center.js": ("control-center.js","text/javascript"),"/api-manager.js": ("api-manager.js","text/javascript"),"/workspaces.js": ("workspaces.js","text/javascript"), "/teams.js": ("teams.js","text/javascript"), "/selfdev.js": ("selfdev.js","text/javascript"), "/factory.js": ("factory.js","text/javascript"), "/engine.js": ("engine.js","text/javascript"), "/sections.js": ("sections.js","text/javascript"), "/": ("index.html","text/html"), "/app.js": ("app.js","text/javascript"), "/style.css": ("style.css","text/css")}
 
 
 TEAM_POST={"/api/teams":teams.create,"/api/teams/step":teams.step,"/api/teams/stop":teams.stop,
@@ -53,6 +53,16 @@ MANAGER_POST={
     "/api/api-manager/model":api_manager.model_edit,
     "/api/api-manager/diagnostics":api_manager.diagnostic_prepare,
     "/api/api-manager/diagnostics/step":api_manager.diagnostic_step,
+}
+
+
+CENTER_POST={
+    "/api/control-center":control_center.plan,
+    "/api/control-center/prepare":control_center.prepare,
+    "/api/control-center/send":control_center.send,
+    "/api/control-center/control":control_center.control,
+    "/api/control-center/network":control_center.network,
+    "/api/control-center/project":control_center.project_cap,
 }
 
 
@@ -143,6 +153,12 @@ class Handler(BaseHTTPRequestHandler):
                 return self.write(200,router.inspect(service,path.removeprefix("/api/tasks/")))
             if path=="/api/source":
                 return self.write(200,source_review.snapshot(q.get("file")))
+            if path=="/api/control-center":
+                return self.write(200,control_center.view(service))
+            if path.startswith("/api/control-center/agents/"):
+                return self.write(200,control_center.agent_report(service,path.rsplit("/",1)[1]))
+            if path.startswith("/api/control-center/"):
+                return self.write(200,control_center.view(service,path.rsplit("/",1)[1]))
             if path=="/api/api-manager":
                 return self.write(200,api_manager.summary(service))
             if path.startswith("/api/api-manager/catalog/"):
@@ -193,7 +209,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         try:
-            if self.path != "/api/workspaces/upload-file" and self.path != "/api/runs" and self.path!="/api/tools/run" and self.path not in ("/api/tasks","/api/tasks/step","/api/tasks/stop") and self.path not in ("/api/selfdev","/api/selfdev/check","/api/selfdev/decision") and self.path not in TEAM_POST and self.path not in MANAGER_POST and self.path not in WORKSPACE_POST and not self.path.startswith("/api/actions/"):
+            if self.path != "/api/workspaces/upload-file" and self.path != "/api/runs" and self.path!="/api/tools/run" and self.path not in ("/api/tasks","/api/tasks/step","/api/tasks/stop") and self.path not in ("/api/selfdev","/api/selfdev/check","/api/selfdev/decision") and self.path not in TEAM_POST and self.path not in MANAGER_POST and self.path not in CENTER_POST and self.path not in WORKSPACE_POST and not self.path.startswith("/api/actions/"):
                 raise Problem("Страница не найдена.",404)
             origin = self.headers.get("Origin")
             if origin and urlsplit(origin).netloc != self.headers.get("Host"):
@@ -234,6 +250,8 @@ class Handler(BaseHTTPRequestHandler):
                     result=selfdev.run_checks(service,req.get("id"))
                 else:
                     result=selfdev.decide(service,req.get("id"),req)
+            elif self.path in CENTER_POST:
+                result=CENTER_POST[self.path](self.server.academy,req)
             elif self.path in MANAGER_POST:
                 result=MANAGER_POST[self.path](self.server.academy,req)
             elif self.path in WORKSPACE_POST:
