@@ -75,16 +75,18 @@ def registry(config):
     models["simulator"].update(model_roles=list(adapters.ROLES),revision="simulator/3",evidence="simulator",cost_rank=None)
     for name,c in config.items():
         models[name].update(kind=c["protocol"],revision=c["revision"],model_roles=c["model_roles"],
-                            remote=c["metered_remote"],pinned=c["pinned"],hours=c["hours"],context=c.get("context"),generation=c["generation"],cost_rank=c.get("cost_rank"),evidence=c["evidence"],capabilities=["JSON",c["protocol"]])
+                            scenarios=c["scenarios"],remote=c["metered_remote"],pinned=c["pinned"],hours=c["hours"],context=c.get("context"),generation=c["generation"],cost_rank=c.get("cost_rank"),evidence=c["evidence"],capabilities=["JSON",c["protocol"]])
     return models
 
 
-def messages(role, data, skill, memory=(), correction=None, goal=None, job_role="executor"):
+def messages(role, data, skill, memory=(), correction=None, goal=None, job_role="executor",*,handoff=None):
     system = ('Ты проходишь учебное задание. Верни только JSON-объект с полями ids (массив строк) и method '
               '(краткая инструкция для следующего набора, без конкретных ID, до 800 символов).')
     system+=" "+adapters.DUTIES[job_role]
     prompt = {"role": LESSONS[role][0], "assignment": assignment(role,data), "input": data, "prior_method": skill}
     prompt.update(model_role=job_role, verified_memory=list(memory), correction=correction, learning_goal=goal)
+    if handoff is not None:
+        prompt["verified_handoff"]=handoff
     return [{"role": "system", "content": system}, {"role": "user", "content": json.dumps(prompt, ensure_ascii=False)}]
 
 
@@ -95,6 +97,11 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 
 def call(job):
     if job["model"] == "simulator":
+        if job.get("workspace_fixture") is not None:
+            return {"answer":job["workspace_fixture"],"usage":0}
+        if job.get("selfdev_base") is not None:
+            from .selfdev import simulator
+            return {"answer":simulator(job["selfdev_base"]),"usage":0}
         if job.get("factory_design"):
             from .factory import TEMPLATE
             return {"answer":TEMPLATE,"usage":0}

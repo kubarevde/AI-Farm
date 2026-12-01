@@ -6,25 +6,39 @@ import json
 import os
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, quote, urlsplit
 
-from . import engine, trials, factory, source_review, router
+from . import engine, trials, factory, source_review, router, selfdev, teams, workspaces
 from .curriculum import LESSONS
 from .management import string
 from .core import Academy, Problem
 from .management import manage
 
 STATIC = Path(__file__).with_name("static")
-ASSETS = {"/factory.js": ("factory.js","text/javascript"), "/engine.js": ("engine.js","text/javascript"), "/sections.js": ("sections.js","text/javascript"), "/": ("index.html","text/html"), "/app.js": ("app.js","text/javascript"), "/style.css": ("style.css","text/css")}
+ASSETS = {"/workspaces.js": ("workspaces.js","text/javascript"), "/teams.js": ("teams.js","text/javascript"), "/selfdev.js": ("selfdev.js","text/javascript"), "/factory.js": ("factory.js","text/javascript"), "/engine.js": ("engine.js","text/javascript"), "/sections.js": ("sections.js","text/javascript"), "/": ("index.html","text/html"), "/app.js": ("app.js","text/javascript"), "/style.css": ("style.css","text/css")}
+
+
+TEAM_POST={"/api/teams":teams.create,"/api/teams/step":teams.step,"/api/teams/stop":teams.stop,
+           "/api/teams/decision":teams.approve,"/api/team-suites":teams.make_suite}
+
+
+WORKSPACE_POST={
+    "/api/workspaces":workspaces.create, "/api/workspaces/upload":workspaces.upload,
+    "/api/workspaces/plan":workspaces.plan, "/api/workspaces/model-plan":workspaces.model_plan, "/api/workspaces/approve":workspaces.approve,
+    "/api/workspaces/step":workspaces.step, "/api/workspaces/stop":workspaces.stop,
+    "/api/workspaces/cleanup":workspaces.cleanup,
+}
 
 
 class Handler(BaseHTTPRequestHandler):
-    def write(self, status, data, content_type="application/json"):
+    def write(self, status, data, content_type="application/json", attachment=None):
         if content_type == "application/json":
             data = json.dumps(data,ensure_ascii=False).encode()
         self.send_response(status)
         self.send_header("Content-Type", content_type+"; charset=utf-8")
         self.send_header("Content-Length", str(len(data)))
+        if attachment:
+            self.send_header("Content-Disposition","attachment; filename*=UTF-8''"+quote(attachment,safe=""))
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options","nosniff")
         self.send_header("Content-Security-Policy","default-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'")
@@ -46,6 +60,28 @@ class Handler(BaseHTTPRequestHandler):
         try:
             service=self.server.academy
             q={k:v[-1] for k,v in parse_qs(urlsplit(self.path).query).items()}
+            if path=="/api/workspaces":
+                return self.write(200,workspaces.directory(service))
+            if path=="/api/workspace-tools":
+                return self.write(200,[tool.contract(key) for key,tool in workspaces.TOOLS.items()])
+            if path.startswith("/api/workspaces/"):
+                key,sep,file_id=path.removeprefix("/api/workspaces/").partition("/files/")
+                if not sep:
+                    return self.write(200,workspaces.report(service,key))
+                if not file_id.isascii() or not file_id.isdecimal() or len(file_id)>18:
+                    raise Problem("Идентификатор файла недопустим.",404)
+                item=workspaces.download(service,key,int(file_id))
+                return self.write(200,item["content"],"application/octet-stream",attachment=item["name"])
+            if path.startswith("/api/team-suites/"):
+                return self.write(200,teams.suite_report(service,path.removeprefix("/api/team-suites/")))
+            if path.startswith("/api/teams/"):
+                return self.write(200,teams.report(service,path.removeprefix("/api/teams/")))
+            if path=="/api/selfdev/index":
+                return self.write(200,selfdev.index(q.get("q","")[:160]))
+            if path=="/api/selfdev":
+                return self.write(200,selfdev.state(service))
+            if path.startswith("/api/selfdev/"):
+                return self.write(200,selfdev.state(service,path.removeprefix("/api/selfdev/")))
             if path.startswith("/api/tasks/"):
                 return self.write(200,router.inspect(service,path.removeprefix("/api/tasks/")))
             if path=="/api/source":
@@ -94,7 +130,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         try:
-            if self.path != "/api/runs" and self.path!="/api/tools/run" and self.path not in ("/api/tasks","/api/tasks/step","/api/tasks/stop") and not self.path.startswith("/api/actions/"):
+            if self.path != "/api/runs" and self.path!="/api/tools/run" and self.path not in ("/api/tasks","/api/tasks/step","/api/tasks/stop") and self.path not in ("/api/selfdev","/api/selfdev/check","/api/selfdev/decision") and self.path not in TEAM_POST and self.path not in WORKSPACE_POST and not self.path.startswith("/api/actions/"):
                 raise Problem("Страница не найдена.",404)
             origin = self.headers.get("Origin")
             if origin and urlsplit(origin).netloc != self.headers.get("Host"):
@@ -102,7 +138,8 @@ class Handler(BaseHTTPRequestHandler):
             if self.headers.get_content_type() != "application/json" or self.headers.get("X-Academy-Request") != "manual":
                 raise Problem("Ожидается ручной JSON-запрос.",415)
             length = int(self.headers.get("Content-Length",0))
-            if not 0 < length <= 8192:
+            limit = workspaces.UPLOAD_LIMIT if self.path=="/api/workspaces/upload" else 8192
+            if not 0 < length <= limit:
                 raise Problem("Недопустимый размер запроса.",413)
             req = json.loads(self.rfile.read(length))
             if not isinstance(req,dict):
@@ -117,6 +154,18 @@ class Handler(BaseHTTPRequestHandler):
                     result=router.step(service,req.get("task"),req.get("id"),req.get("model"),req.get("position"))
                 else:
                     result=router.stop(service,req.get("task"))
+            elif self.path in ("/api/selfdev","/api/selfdev/check","/api/selfdev/decision"):
+                service=self.server.academy
+                if self.path=="/api/selfdev":
+                    result=selfdev.create(service,req)
+                elif self.path=="/api/selfdev/check":
+                    result=selfdev.run_checks(service,req.get("id"))
+                else:
+                    result=selfdev.decide(service,req.get("id"),req)
+            elif self.path in WORKSPACE_POST:
+                result=WORKSPACE_POST[self.path](self.server.academy,req)
+            elif self.path in TEAM_POST:
+                result=TEAM_POST[self.path](self.server.academy,req)
             elif self.path=="/api/tools/run":
                 with self.server.academy.transaction() as db:
                     if db.execute("SELECT 1 FROM runs WHERE status='running'").fetchone():
