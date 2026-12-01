@@ -1,7 +1,52 @@
 <!doctype html>
-<html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="theme-color" content="#122c31"><title>AI Academy · Учебный центр</title><link rel="stylesheet" href="/style.css"><script defer src="/sections.js"></script><script defer src="/engine.js"></script><script defer src="/factory.js"></script><script defer src="/selfdev.js"></script><script defer src="/teams.js"></script><script defer src="/workspaces.js"></script><script defer src="/api-manager.js"></script><script defer src="/control-center.js"></script><script defer src="/app.js"></script></head>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#17253a">
+  <title>AI Farm OS</title>
+  <link rel="stylesheet" href="/style.css">
+  <script defer src="/sections.js"></script>
+  <script defer src="/engine.js"></script>
+  <script defer src="/factory.js"></script>
+  <script defer src="/selfdev.js"></script>
+  <script defer src="/teams.js"></script>
+  <script defer src="/workspaces.js"></script>
+  <script defer src="/api-manager.js"></script>
+  <script defer src="/control-center.js"></script>
+  <script defer src="/experience.js"></script>
+  <script defer src="/app.js"></script>
+</head>
 <body>
-<header><div class="frame bar"><a class="brand" href="#home"><span class="brandmark" aria-hidden="true">∷</span> AI Academy</a><button id="stop-all" type="button">Остановить запуски</button></div></header>
-<div class="shell frame"><nav id="menu" aria-label="Разделы"></nav><main><div id="app" aria-busy="true">Загрузка академии…</div><p id="feedback" role="status"></p></main></div>
-<dialog id="detail"><div class="dialogbar"><h2>Карточка занятия</h2><button id="close" aria-label="Закрыть карточку">Закрыть</button></div><div id="record"></div></dialog>
-<dialog id="editor"><div class="dialogbar"><h2></h2><button id="close-editor">Закрыть</button></div><form></form><output role="status"></output></dialog></body></html>
+  <a class="skip" href="#content">К содержанию</a>
+  <div class="shell">
+    <aside class="sidebar" id="sidebar">
+      <a class="brand" href="#home"><span class="brandmark" aria-hidden="true">✣</span><span>AI Farm OS<small>Рабочая среда</small></span></a>
+      <nav id="menu" aria-label="Основные разделы"></nav>
+      <footer class="sidebar-footer"><a href="#setup">Первоначальная настройка</a><small id="build"></small></footer>
+    </aside>
+    <div class="surface">
+      <header class="topbar">
+        <div class="location"><button id="menu-toggle" type="button" aria-controls="sidebar" aria-expanded="false">Меню</button><span id="location">Обзор</span></div>
+        <div class="toolbar">
+          <button id="theme" type="button" aria-label="Переключить тему">Тёмная тема</button>
+          <button id="stop-all" class="danger" type="button">Остановить внешние вызовы</button>
+        </div>
+      </header>
+      <main id="content" tabindex="-1">
+        <div id="subnav"></div>
+        <p id="feedback" role="status"></p>
+        <div id="app" aria-busy="true">Загрузка рабочей среды…</div>
+      </main>
+    </div>
+  </div>
+  <dialog id="detail" aria-labelledby="detail-title">
+    <div class="dialogbar"><h2 id="detail-title">Карточка занятия</h2><button id="close" type="button" aria-label="Закрыть карточку">Закрыть</button></div>
+    <div id="record"></div>
+  </dialog>
+  <dialog id="editor" aria-labelledby="editor-title">
+    <div class="dialogbar"><h2 id="editor-title"></h2><button id="close-editor" type="button">Закрыть</button></div>
+    <form></form><output role="status"></output>
+  </dialog>
+</body>
+</html>

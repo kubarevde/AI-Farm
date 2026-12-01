@@ -20,17 +20,21 @@ def verify(url, password=None):
         errors=[]
         page.on("pageerror",lambda exc:errors.append(str(exc)))
         page.goto(url)
-        navigation=page.get_by_role("navigation")
+        navigation=page.get_by_role("navigation",name="Основные разделы")
+        pages={"AI Academy":"center","Skills":"skills","Экзамены":"exams","База знаний":"knowledge",
+               "Журнал событий":"journal","Настройки и ограничения":"settings","Саморазвитие":"selfdev",
+               "Self-Development":"selfdev","Учебные программы":"programs","Модели и API":"models","Агенты":"agents",
+               "Команды":"teams","Рабочие пространства":"workspaces","Управление обучением":"control"}
         def switch(label):
-            navigation.get_by_role("link",name=label,exact=True).click()
+            page.evaluate("route=>{location.hash=route;}",pages[label])
         def submit(mode):
             page.locator("#mode").select_option(mode)
             page.locator("#session button").click()
             expect(page.locator("#detail")).to_be_visible()
             expect(page.locator("#record .state")).to_have_text("Сдано")
             page.locator("#close").click()
-        expect(navigation.get_by_role("link")).to_have_count(14)
-        expect(page.get_by_role("heading",name="AI Ферма")).to_be_visible()
+        expect(navigation.get_by_role("link")).to_have_count(9)
+        expect(page.get_by_role("heading",name="Обзор")).to_be_visible()
         switch("AI Academy")
         submit("baseline")
         submit("practice")
@@ -217,10 +221,10 @@ def verify(url, password=None):
         page.locator("#close").click()
         for width in (390,1366):
             page.set_viewport_size({"width":width,"height":844})
-            for link in navigation.get_by_role("link").all():
-                link.click()
+            for route in ["home","orchestrator","control","agents","workspaces","knowledge","models","selfdev","approvals",*pages.values()]:
+                page.evaluate("route=>{location.hash=route;}",route)
                 expect(page.locator("main h1")).to_be_visible()
-                assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 1"),link.inner_text()
+                assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 1"),route
         assert not errors,errors
         browser.close()
 
@@ -231,4 +235,4 @@ if __name__=="__main__":
     parser.add_argument("--password-file",type=Path,help="Приватный файл оператора тестового экземпляра")
     args=parser.parse_args()
     verify(args.test_url,args.password_file.read_text().strip() if args.password_file else None)
-    print("Проверен полный учебный цикл и 14 разделов в двух размерах окна.")
+    print("Проверены прежние операции и девять основных разделов.")

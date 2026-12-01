@@ -6,7 +6,7 @@ import re
 import subprocess
 from zipfile import ZipFile, ZIP_DEFLATED, ZIP_STORED
 
-RELEASES={"0.8.2":"advanced-environment","0.8.3":"advanced-workspace","0.8.4":"advanced-orchestration","0.8.5":"universal-api-manager","0.8.6":"academy-control-center"}
+RELEASES={"0.8.2":"advanced-environment","0.8.3":"advanced-workspace","0.8.4":"advanced-orchestration","0.8.5":"universal-api-manager","0.8.6":"academy-control-center","0.8.7":"user-experience"}
 IMAGE="ai-academy-linux-amd64.tar.gz"
 SECRET=re.compile(rb'-----BEGIN (?:[A-Z ]+ )?PRIVATE KEY-----|(?:sk-|ghp_|github_pat_|xox[baprs]-)[A-Za-z0-9_-]{20,}|(?:AKIA|ASIA)[A-Z0-9]{16}')
 
@@ -44,6 +44,6 @@ def package(output,version):
 if __name__=="__main__":
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output",type=Path,help="Existing directory with the prebuilt image archive")
-    parser.add_argument("--version",choices=RELEASES,default="0.8.6")
+    parser.add_argument("--version",choices=RELEASES,default="0.8.7")
     args=parser.parse_args()
     print(package(args.output,args.version))

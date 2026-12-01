@@ -12,12 +12,6 @@ const btn = (action,label,id="") => `<button type="button" data-op="${action}" d
 const formField = (label,input) => `<label class="inputlabel">${label}${input}</label>`;
 const pill = text => `<span class="state">${esc(text)}</span>`;
 let skillQuery = "";
-function homepage(){
-  const done = Object.values(state.counts).reduce((a,b)=>a+b,0);
-  return heading("AI Ферма","Персональная учебная платформа")+
-    grid([["Занятий",done,"journal"],["Специалистов",Object.keys(state.roles).length,"agents"],["Контрольных пар",state.comparisons.filter(p=>p.followup).length,"exams"]].map(([name,n,url])=>panel(`<div class="metric">${n}</div><a href="#${url}">${name}</a>`)))+
-    `<div class="grid section">${panel(`<h2>Учебный цикл</h2><p>Снимите базовый замер, пройдите практику и экзамен. После утверждения навыка повторите контрольное задание.</p><a class="historylink" href="#center">Открыть AI Academy</a>`)}${panel(`<h2>Состояние</h2><p>${state.paused?"Все учебные запуски остановлены.":"Доступен ручной запуск одного занятия."}</p><a class="historylink" href="#settings">Управление запусками</a>`)}</div><div class="section">${panel("<h2>Последние занятия</h2>"+rows(state.runs.slice(0,3)))}</div>`;
-}
 function modelPage(){
   return heading(sections.models)+grid(Object.entries(state.models).map(([id,m])=>{
     const l=state.limits[id];
@@ -27,7 +21,7 @@ function modelPage(){
 function agentPage(programs){
   return heading(programs?sections.programs:sections.agents)+grid(Object.entries(state.roles).map(([id,r])=>{
     const p=state.programs[id], scores=state.competencies.filter(s=>s.role===id);
-    return panel(`<small>${esc(r.focus)}</small><h2>${esc(r.name)}</h2><strong>${esc(r.lesson)}</strong><p>${esc(p.goal)}</p><p>Уровень ${p.level} · ${esc(levels[p.level])}</p>${programs?btn("program","Изменить программу",id):scores.length?scores.map(s=>`<p class="meta">${esc(s.label)} · уровень ${s.level} · экзамены ${s.passed}/${s.attempts}</p>`).join(""):"<p class='meta'>Экзамены ещё не пройдены.</p>"} ${btn("study","К занятию",id)} ${btn("profile","Профиль и диагностика",id)}`);
+    return panel(`<small>${esc(r.focus)}</small><h2>${esc(r.name)}</h2><strong>${esc(r.lesson)}</strong><p>${esc(p.goal)}</p><p>Уровень ${p.level} · ${esc(levels[p.level])}</p>${programs?btn("program","Изменить программу",id):scores.length?scores.map(s=>`<p class="meta">${esc(s.label)} · уровень ${s.level} · экзамены ${s.passed}/${s.attempts}</p>`).join(""):"<p class='meta'>Экзамены ещё не пройдены.</p>"} ${btn("study","К занятию",id)} ${btn("profile","Профиль и диагностика",id)} ${btn("ux_dossier","Карточка специалиста",id)}`);
   }));
 }
 function examPage(){
@@ -47,11 +41,14 @@ function skillsPage(){
   return heading(sections.skills)+formField("Поиск по роли, модели или инструкции",`<input id="skills-filter" value="${esc(skillQuery)}" type="search">`)+grid(list.map(s=>panel(`<small>${roleTitle(s.role)} · #${s.id} · v${s.version}</small><h2>${esc(state.roles[s.role].lesson)}</h2>${pill(s.active?"Активен":s.verified_run?"Проверен":"Черновик")}<p>${esc(s.method)}</p><small>${esc(s.label)}<br>Инструменты · ${esc(JSON.parse(s.tools).join(", "))}<br>Разрешения · ${esc(JSON.parse(s.permissions).join(", "))}</small><div class="actions">${s.verified_run&&!s.active?btn("activate","Активировать эту версию",s.id):""}${!s.verified_run?btn("test_skill","Открыть экзамен",s.id):""}${btn("revise_skill","Новая версия",s.id)}<button data-record="${esc(s.verified_run||s.created_run)}">Источник</button></div>`)))+(!list.length?panel("Подходящих навыков пока нет."):"");
 }
 function memoryPage(){
-  return heading(sections.knowledge)+btn("memory","Предложить запись")+`<div class="skillgrid section">`+state.memory.map(m=>panel(`<small>#${m.id} · v${m.version} · ${esc(categories[m.category])}</small><h2>${esc(scopes[m.scope])}</h2>${pill(verdicts[m.status])}<p>${esc(m.body)}</p><small>${roleTitle(m.owner)}<br>Источник · ${esc(m.origin)}<br>${esc(m.checked_by||"Ожидает рецензии")}</small><div class="actions">${m.status==="pending"?btn("review","Проверить запись",m.id):""}${btn("memory","Новая версия",m.id)}</div>`)).join("")+(!state.memory.length?panel("Записи появятся после практики или ручного добавления."):"")+"</div>";
+  const filtered=state.memory.filter(m=>(!knowledgeScope||m.scope===knowledgeScope)&&
+    (m.body+" "+m.owner+" "+m.origin).toLowerCase().includes(knowledgeFilter.toLowerCase()));
+  return heading(sections.knowledge)+panel(`<div class="form-grid">${formField("Поиск по тексту, владельцу и источнику",`<input id="knowledge-filter" type="search" value="${esc(knowledgeFilter)}">`)}
+    ${formField("Область памяти",`<select id="knowledge-scope">${options({"":"Все области",...scopes},knowledgeScope)}</select>`)}</div>${btn("memory","Предложить запись")}`)+`<div class="skillgrid section">`+filtered.map(m=>panel(`<small>#${m.id} · v${m.version} · ${esc(categories[m.category])}</small><h2>${esc(scopes[m.scope])}</h2>${pill(verdicts[m.status])}<p>${esc(m.body)}</p><small>${roleTitle(m.owner)}<br>Источник · ${esc(m.origin)}<br>${esc(m.checked_by||"Ожидает рецензии")}</small><div class="actions">${m.status==="pending"?btn("review","Проверить запись",m.id):""}${btn("memory","Новая версия",m.id)}</div>`)).join("")+(!filtered.length?panel("По выбранным условиям записей нет."):"")+"</div>";
 }
 function settingsPage(){
   const b=state.budget;
-  return heading(sections.settings)+grid([panel(`<h2>Ручные сессии</h2>${pill(state.paused?"Остановлены":"Разрешены")}<p>Один вызов за раз. Остановка прерывает локальный процесс модели или HTTP-клиента и блокирует следующие запуски до ручного возобновления.</p>${btn(state.paused?"resume":"pause",state.paused?"Возобновить запуски":"Остановить все запуски")}`),panel(`<h2>Лимиты установки</h2><p>Дневной бюджет · ${b.limit}<br>Ответ · до ${b.output} токенов<br>Сессия · до ${b.timeout} секунд<br>API · 08:00–22:00 · ${esc(b.timezone)}</p><p>Параметры задаются в .env. Настройки отдельных API доступны в реестре моделей.</p><a href="#models">Модели и API</a>`)]);
+  return heading(sections.settings)+grid([panel(`<h2>Внешние вызовы</h2><p>${state.control_center.network_paused?"Остановлены. Проверьте неопределённые исходы перед возобновлением.":"Разрешены при ручном подтверждении и доступном бюджете."}</p>${btn(state.control_center.network_paused?"cc_unblock":"cc_block",state.control_center.network_paused?"Разрешить внешние вызовы":"Остановить внешние вызовы")}`),panel(`<h2>Ручные сессии</h2>${pill(state.paused?"Остановлены":"Разрешены")}<p>Один вызов за раз. Остановка прерывает локальный процесс модели или HTTP-клиента и блокирует следующие запуски до ручного возобновления.</p>${btn(state.paused?"resume":"pause",state.paused?"Возобновить запуски":"Остановить все запуски")}`),panel(`<h2>Лимиты установки</h2><p>Дневной бюджет · ${b.limit}<br>Ответ · до ${b.output} токенов<br>Сессия · до ${b.timeout} секунд<br>API · 08:00–22:00 · ${esc(b.timezone)}</p><p>Параметры задаются в .env. Настройки отдельных API доступны в реестре моделей.</p><a href="#models">Модели и API</a>`)]);
 }
 function journalPage(){
   return heading(sections.journal)+panel("<h2>История занятий</h2>"+rows(state.runs))+`<div class="section">${panel("<h2>Последние 100 событий</h2>"+(state.events.map(e=>`<p><small>${date(e.at)} · ${esc(e.kind)}</small><br>${esc(e.detail)}</p>`).join("")||"Событий пока нет."))}</div>`;
@@ -98,6 +95,7 @@ function setupRun(params) {
   render();
 }
 async function operate(op,id){
+  if(op.startsWith("ux_"))return uxAction(op,id);
   if(op.startsWith("cc_"))return controlAction(op,id);
   if(op.startsWith("pm_"))return providerAction(op,id);
   if(op.startsWith("ws_"))return workspaceAction(op,id);

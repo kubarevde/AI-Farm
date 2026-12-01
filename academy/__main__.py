@@ -12,7 +12,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, quote, unquote, urlsplit
 
-from . import engine, trials, factory, source_review, router, selfdev, teams, workspaces, bundle_control, orchestration, api_manager, control_center
+from . import engine, trials, factory, source_review, router, selfdev, teams, workspaces, bundle_control, orchestration, api_manager, control_center, operator
 from .curriculum import LESSONS
 from .management import string
 from .core import Academy, Problem
@@ -20,7 +20,7 @@ from .management import manage
 from .storage import open_regular
 
 STATIC = Path(__file__).with_name("static")
-ASSETS = {"/control-center.js": ("control-center.js","text/javascript"),"/api-manager.js": ("api-manager.js","text/javascript"),"/workspaces.js": ("workspaces.js","text/javascript"), "/teams.js": ("teams.js","text/javascript"), "/selfdev.js": ("selfdev.js","text/javascript"), "/factory.js": ("factory.js","text/javascript"), "/engine.js": ("engine.js","text/javascript"), "/sections.js": ("sections.js","text/javascript"), "/": ("index.html","text/html"), "/app.js": ("app.js","text/javascript"), "/style.css": ("style.css","text/css")}
+ASSETS = {"/experience.js": ("experience.js", "text/javascript"),"/control-center.js": ("control-center.js","text/javascript"),"/api-manager.js": ("api-manager.js","text/javascript"),"/workspaces.js": ("workspaces.js","text/javascript"), "/teams.js": ("teams.js","text/javascript"), "/selfdev.js": ("selfdev.js","text/javascript"), "/factory.js": ("factory.js","text/javascript"), "/engine.js": ("engine.js","text/javascript"), "/sections.js": ("sections.js","text/javascript"), "/": ("index.html","text/html"), "/app.js": ("app.js","text/javascript"), "/style.css": ("style.css","text/css")}
 
 
 TEAM_POST={"/api/teams":teams.create,"/api/teams/step":teams.step,"/api/teams/stop":teams.stop,
@@ -153,6 +153,10 @@ class Handler(BaseHTTPRequestHandler):
                 return self.write(200,router.inspect(service,path.removeprefix("/api/tasks/")))
             if path=="/api/source":
                 return self.write(200,source_review.snapshot(q.get("file")))
+            if path=="/api/operator/resources":
+                return self.write(200,operator.resources(service))
+            if path=="/api/operator/approvals":
+                return self.write(200,operator.approvals(service))
             if path=="/api/control-center":
                 return self.write(200,control_center.view(service))
             if path.startswith("/api/control-center/agents/"):

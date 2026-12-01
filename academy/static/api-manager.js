@@ -73,18 +73,29 @@ async function managerOpen(id){
     ${catalog.diagnostics.length?`<details><summary>Сохранённые планы диагностики</summary><ul>${catalog.diagnostics.map(p=>
       `<li>${esc(p.mode)} · ${esc(state.models[p.model]?.label||p.model)} ${btn("pm_diag_open","Открыть план",p.id)}</li>`).join("")}</ul></details>`:""}
     <h3>Каталог</h3>
+    <p>Обнаружено ${row.detected} · разрешено ${row.allowed} · ответили в текущей ревизии ${row.tested}</p>
+    ${available.length?`<div class="form-grid">${formField("Поиск по ID модели",'<input type="search" id="catalog-search">')}
+    ${formField("Тип модели",`<select id="catalog-kind">${options({"":"Все типы",...dmKinds},"")}</select>`)}</div>`:""}
     ${available.length?btn("pm_allow","Разрешить выбранные")+btn("pm_deny","Запретить выбранные"):""}
     <div id="pm-choices">${available.map(m=>{
       const meta={...m.catalog,...m.operator};
-      return `<article><label><input type="checkbox" value="${esc(m.id)}"> ${esc(m.external)}</label>
+      return `<article data-kind="${esc(meta.kind||"unknown")}"><label><input type="checkbox" value="${esc(m.id)}"> ${esc(m.external)}</label>
         <p>${esc(dmKinds[meta.kind]||"Неизвестно")} · ${esc(m.presence==="missing"?"Исчезла":m.usable?"Допущена":m.allowed?"Нужны настройки или доступ":"Не разрешена")}
           · ${esc(dmStatus(m.health))} · окно ${esc(meta.context??"неизвестно")}</p>
         ${btn("pm_model","Настроить модель",m.id)}
         ${m.usable&&row.settings.scenarios.includes("academy")?btn("pm_diagnostic","Подготовить диагностику",m.id):""}
-        <details><summary>Метаданные, компетенции и журнал</summary><pre>${esc(JSON.stringify(m,null,2))}</pre></details></article>`;
+        ${btn("pm_detail","Метаданные, компетенции и журнал",m.id)}<div class="model-details" hidden></div></article>`;
     }).join("")}</div>
     <details><summary>События поставщика</summary><pre>${esc(JSON.stringify(catalog.events,null,2))}</pre></details>`;
   if(!dialog.open)dialog.showModal();
+  const search=document.querySelector("#catalog-search"), kind=document.querySelector("#catalog-kind");
+  const filter=()=>{
+    for(const entry of document.querySelectorAll("#pm-choices article")){
+      const name=entry.querySelector("label").textContent.toLowerCase();
+      entry.hidden=!name.includes(search.value.toLowerCase())||Boolean(kind.value&&kind.value!==entry.dataset.kind);
+    }
+  };
+  if(search){search.oninput=filter;kind.onchange=filter;}
 }
 
 function managerModel(op,id){
@@ -115,6 +126,23 @@ function managerDiagnostic(data){
 async function providerAction(op,id){
   if(op==="pm_new")return managerEditor(op);
   if(op==="pm_open")return managerOpen(id);
+  if(op==="pm_detail"){
+    const model=dmCurrent.catalog.models.find(m=>m.id===id);
+    const trigger=[...document.querySelectorAll('[data-op="pm_detail"]')].find(x=>x.dataset.id===id);
+    const box=trigger?.closest("article")?.querySelector(".model-details");
+    if(box&&model){
+      box.hidden=!box.hidden;
+      trigger.setAttribute("aria-expanded",String(!box.hidden));
+      if(!box.hidden){
+        const meta={...model.catalog,...model.operator};
+        box.innerHTML=`<p>Вход / выход за 1 млн токенов · ${meta.input_usd_micro_per_million==null?"ставка неизвестна":money(meta.input_usd_micro_per_million)} /
+          ${meta.output_usd_micro_per_million==null?"ставка неизвестна":money(meta.output_usd_micro_per_million)}</p>
+          <p>Подтверждённых экзаменов в показанной истории: ${model.verified.length}.</p>
+          <details><summary>Технические подробности</summary><pre>${esc(JSON.stringify(model,null,2))}</pre></details>`;
+      }
+    }
+    return;
+  }
   const current=dmCurrent?.row;
   if(op==="pm_diag_open")return managerDiagnostic(await api("/api/api-manager/diagnostics/"+encodeURIComponent(id)));
   if(op==="pm_diag_step"){
@@ -144,6 +172,7 @@ async function providerSubmit(op,req){
   if(op==="pm_diagnostic"){
     const proposal=await factoryRequest("/api/api-manager/diagnostics",req);
     document.querySelector("#editor").close();
+    if(page()==="setup")markSetup({diagnostic:proposal.id});
     return managerDiagnostic(proposal);
   }
   if(op==="pm_model"||op==="pm_manual"){
@@ -162,6 +191,7 @@ async function providerSubmit(op,req){
     settings[key]=Number(req[key]);
   const result=await factoryRequest("/api/api-manager/providers",{id:req.id,rev:req.rev,label:req.label,preset:req.preset,url:req.url,
     account:req.account||undefined,key:req.api_key||undefined,settings});
+  if(page()==="setup")markSetup({provider:result.id});
   await refresh();
   document.querySelector("#editor").close();
   return managerOpen(result.id);

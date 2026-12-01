@@ -32,14 +32,14 @@ sudo docker compose version
 Проверьте SHA-256 ZIP по значению поставки через доверенный канал. Контрольная сумма обнаруживает изменения, происхождение значения проверяет оператор. Из каталога распакованного архива установите файлы релиза в отдельный каталог. Создавайте его на новой VM либо используйте новый путь при обновлении. Загрузите вложенный образ без сборки.
 
 ```sh
-sha256sum -c ai-farm-0.8.6-academy-control-center.zip.sha256
-unzip ai-farm-0.8.6-academy-control-center.zip
+sha256sum -c ai-farm-0.8.7-user-experience.zip.sha256
+unzip ai-farm-0.8.7-user-experience.zip
 cd ai-academy
 sha256sum -c SHA256SUMS
-sudo install -d -m 0755 /opt/ai-farm/releases/0.8.6
-sudo cp -a . /opt/ai-farm/releases/0.8.6/
+sudo install -d -m 0755 /opt/ai-farm/releases/0.8.7
+sudo cp -a . /opt/ai-farm/releases/0.8.7/
 sudo docker load -i ai-academy-linux-amd64.tar.gz
-sudo docker image inspect ai-academy:0.8.6 --format '{{.Id}} {{.Os}}/{{.Architecture}}'
+sudo docker image inspect ai-academy:0.8.7 --format '{{.Id}} {{.Os}}/{{.Architecture}}'
 ```
 
 ## 2. Три среды
@@ -53,7 +53,7 @@ sudo docker image inspect ai-academy:0.8.6 --format '{{.Id}} {{.Os}}/{{.Architec
 Команды далее выполняются оператором в Bash. Шаблоны команд рассчитаны на обычный rootful Docker без userns-remap. При rootless или userns-remap проверьте UID внутри контейнера и примените соответствующее отображение UID к файлу ключа. На общем хосте разные проекты изолируют тома и bridge-сети, а loopback ограничивает сетевую публикацию. Доступ к loopback есть у локальных пользователей. Для независимых зон доверия используйте отдельные VM или отдельные защитные контуры, согласованные по аудиту. Разработчик с доступом к Docker daemon получает доступ к другим средам этого daemon.
 
 ```sh
-RELEASE=/opt/ai-farm/releases/0.8.6
+RELEASE=/opt/ai-farm/releases/0.8.7
 for env in stable exp dev; do
   sudo install -d -m 0700 "/etc/ai-farm/$env" "/var/backups/ai-farm/$env"
   sudo install -m 0600 "$RELEASE/deploy/$env.env.example" "/etc/ai-farm/$env/app.env"
@@ -78,7 +78,7 @@ done
 
 Повторное создание файла app.env через install заменит конфигурацию. После первичной установки редактируйте существующие файлы отдельно. Не экспортируйте переменные `ACADEMY_*` в окружение Compose, поскольку переменные процесса имеют приоритет над env-файлом. Явные `-f` исключают неявные override. Для доступа с рабочей станции выполните `ssh -N -L 8765:127.0.0.1:8765 -L 8766:127.0.0.1:8766 operator@VM`. Откройте нужный локальный порт. Проверка из внешней сети должна подтвердить закрытие прямых портов 8765–8767. Используйте доверенную SSH-учётку и не публикуйте сокет Docker.
 
-Проверьте `af exp ps`, `af exp config --volumes` и фактические точки подключения через `sudo docker inspect "$(af exp ps -q academy)"`. Ищите отдельные именованные тома данных и ключей, отдельную сеть и привязку 127.0.0.1. Для dev изменённые образы получают отдельный тег по commit и отдельный Compose-файл под контролем разработчика. Тег `ai-academy:0.8.6` зарезервирован под выпуск. Если разработчик работает на общей VM без Docker-прав, он запускает модуль из checkout с отдельным каталогом данных и синтетическими тестами. Команду `python3.12 -m academy --host 127.0.0.1 --port 8767 --require-auth --data ./data` применяйте при свободном порте и очищенном окружении профилей.
+Проверьте `af exp ps`, `af exp config --volumes` и фактические точки подключения через `sudo docker inspect "$(af exp ps -q academy)"`. Ищите отдельные именованные тома данных и ключей, отдельную сеть и привязку 127.0.0.1. Для dev изменённые образы получают отдельный тег по commit и отдельный Compose-файл под контролем разработчика. Тег `ai-academy:0.8.7` зарезервирован под выпуск. Если разработчик работает на общей VM без Docker-прав, он запускает модуль из checkout с отдельным каталогом данных и синтетическими тестами. Команду `python3.12 -m academy --host 127.0.0.1 --port 8767 --require-auth --data ./data` применяйте при свободном порте и очищенном окружении профилей.
 
 ## 3. Настройка внешнего API в exp
 
@@ -130,9 +130,9 @@ af exp exec -T academy python -c "import os,stat; p='/run/ai-farm/pilot.key'; s=
 ```bash
 backup_dir=/var/backups/ai-farm/stable
 volume=ai-farm-stable_academy-data
-snapshot=before-0.8.6.tar
+snapshot=before-0.8.7.tar
 sudo install -d -o 10001 -g 10001 -m 0700 "$backup_dir"
-sudo docker run --rm --network none --read-only --cap-drop ALL   --mount "type=volume,source=$volume,target=/data"   --mount "type=bind,source=$backup_dir,target=/snapshots"   --entrypoint python ai-academy:0.8.6 -m academy.storage_admin backup   --data /data --archive "/snapshots/$snapshot"
+sudo docker run --rm --network none --read-only --cap-drop ALL   --mount "type=volume,source=$volume,target=/data"   --mount "type=bind,source=$backup_dir,target=/snapshots"   --entrypoint python ai-academy:0.8.7 -m academy.storage_admin backup   --data /data --archive "/snapshots/$snapshot"
 sudo sha256sum "$backup_dir/$snapshot"
 ```
 
@@ -142,8 +142,8 @@ sudo sha256sum "$backup_dir/$snapshot"
 restore_volume=ai-farm-restore_academy-data
 ! sudo docker volume inspect "$restore_volume" >/dev/null 2>&1 || exit 1
 sudo docker volume create "$restore_volume"
-sudo docker run --rm --network none --read-only --cap-drop ALL   --mount "type=volume,source=$restore_volume,target=/data"   --mount "type=bind,source=$backup_dir,target=/snapshots,readonly"   --entrypoint python ai-academy:0.8.6 -m academy.storage_admin restore   --data /data/recovered --archive "/snapshots/$snapshot"
-sudo docker run --rm --network none --read-only --cap-drop ALL   --mount "type=volume,source=$restore_volume,target=/data"   --entrypoint python ai-academy:0.8.6 -c '
+sudo docker run --rm --network none --read-only --cap-drop ALL   --mount "type=volume,source=$restore_volume,target=/data"   --mount "type=bind,source=$backup_dir,target=/snapshots,readonly"   --entrypoint python ai-academy:0.8.7 -m academy.storage_admin restore   --data /data/recovered --archive "/snapshots/$snapshot"
+sudo docker run --rm --network none --read-only --cap-drop ALL   --mount "type=volume,source=$restore_volume,target=/data"   --entrypoint python ai-academy:0.8.7 -c '
 from pathlib import Path
 root=Path("/data")
 recovered=root/"recovered"
@@ -166,22 +166,22 @@ recovered.rmdir()
 set -o pipefail
 umask 077
 vault=ai-farm-exp_academy-secrets
-target=/secure/backups/ai-farm-exp/keys-0.8.6.tar.age
+target=/secure/backups/ai-farm-exp/keys-0.8.7.tar.age
 recipient=AGE_PUBLIC_RECIPIENT
 sudo docker volume inspect "$vault" >/dev/null
-sudo docker run --rm --network none --read-only --cap-drop ALL   --mount "type=volume,source=$vault,target=/secrets,readonly"   --entrypoint tar ai-academy:0.8.6 -C /secrets -cf - . |
+sudo docker run --rm --network none --read-only --cap-drop ALL   --mount "type=volume,source=$vault,target=/secrets,readonly"   --entrypoint tar ai-academy:0.8.7 -C /secrets -cf - . |
   age -r "$recipient" -o "$target"
 sha256sum "$target"
 ```
 
 Восстановление только базы оставляет управляемые профили без доступного ключа. Для первого восстановления предпочтительно ввести перевыпущенные ключи через панель и проверить историю и новые допуски. Для восстановления прежней пары «SQLite и ключи» оператор проверяет архив в закрытом контуре, создаёт пустой том и восстанавливает в него только файлы со случайными именами из 32 шестнадцатеричных символов. Затем проверяет UID 10001, права каталога 0700 и права файлов 0400. Подключайте этот том только к отдельной проверочной среде до приёмки. План восстановления должен включать отзыв лишних старых ключей и проверку доступа к копиям. Операцию с `age` следует воспроизвести на тестовом ключе в целевой инфраструктуре.
 
-## 5. Обновление и откат с 0.8.5
+## 5. Обновление и откат с 0.8.6
 
-1. В 0.8.5 остановите новые запросы. Зафиксируйте коммит, идентификатор образа и конфигурацию. Сделайте согласованные копии базы схемы 12 и отдельного тома ключей. Проверьте SHA-256 и восстановление на отдельном томе.
-2. Запустите копию в отдельном Compose-проекте 0.8.6. База мигрирует со схемы 12 на 13. Проверьте доступ к панели и прежним файлам, реестр провайдеров, состояние аварийного переключателя и работу учебной очереди на синтетических данных. Для офлайн-приёмки подключайте отдельный том ключей и отключите доступ к реальным API.
-3. После приёмки переключите нужную среду на 0.8.6. Ключи и пароль панели сохраняются в собственных контурах. Проектный месячный предел устанавливается в «Управление обучением». Возобновление работы с реальными моделями требует отдельного решения оператора.
-4. Для отката восстановите предмиграционный снимок схемы 12 в новый том и запустите `ai-academy:0.8.5` с прежней конфигурацией. Отдельно сохраните снимок схемы 13 и новые рабочие ZIP. Учебный журнал схемы 13 при таком откате остаётся в новой копии.
+1. Остановите новые запросы и зафиксируйте версию. Сделайте согласованные копии базы схемы 13 и тома ключей. Проверьте SHA-256.
+2. Поднимите копию в отдельном Compose-проекте. 0.8.7 открывает схему 13 без миграции. Сверьте обучающие сессии, историю, реестр провайдеров, файлы и ZIP.
+3. После приёмки загрузите 0.8.7 в нужный контур. Пройдите первый запуск из веб-интерфейса. Требования к отдельному допуску реальных запросов сохраняются. [Руководство оператора](USER-EXPERIENCE-0.8.7.md)
+4. Для возврата запустите образ `ai-academy:0.8.6` со схемой 13 и утверждённой конфигурацией. Для проверки используйте свежую копию тома. При необходимости восстановите предрелизный снимок и согласованную копию ключей.
 
 ## 6. Продвижение навыков и знаний между средами
 
@@ -203,9 +203,9 @@ sha256sum "$target"
 ```bash
 set -e -o pipefail
 out=$(mktemp -d)
-docker build --platform linux/amd64 -t ai-academy:0.8.6 .
-docker save ai-academy:0.8.6 | gzip -n > "$out/ai-academy-linux-amd64.tar.gz"
+docker build --platform linux/amd64 -t ai-academy:0.8.7 .
+docker save ai-academy:0.8.7 | gzip -n > "$out/ai-academy-linux-amd64.tar.gz"
 python3 -m unittest discover -s tests -q
 python3 scripts/package_release.py "$out"
-(cd "$out" && sha256sum -c ai-farm-0.8.6-academy-control-center.zip.sha256)
+(cd "$out" && sha256sum -c ai-farm-0.8.7-user-experience.zip.sha256)
 ```
