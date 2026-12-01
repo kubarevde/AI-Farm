@@ -20,6 +20,8 @@ from .curriculum import LESSONS, assignment, solve
 
 
 def configurations():
+    if os.getenv("ACADEMY_API_KEY"):
+        raise ValueError("Перенесите ключ в ACADEMY_API_KEY_FILE.")
     entries = json.loads(os.getenv("ACADEMY_PROVIDERS") or "{}")
     if not isinstance(entries,dict) or "simulator" in entries or "api" in entries:
         raise ValueError("Проверьте реестр ACADEMY_PROVIDERS.")
@@ -27,7 +29,7 @@ def configurations():
     if bool(url) != bool(model):
         raise ValueError("Укажите вместе ACADEMY_API_URL и ACADEMY_MODEL.")
     if url:
-        entries["api"] = dict(url=url,model=model,key_env="ACADEMY_API_KEY", key_file=os.getenv("ACADEMY_API_KEY_FILE") or None,
+        entries["api"] = dict(url=url,model=model, key_file=os.getenv("ACADEMY_API_KEY_FILE") or None,
                               **{f:int(os.environ["ACADEMY_"+f.upper()]) for f in spending.FIELDS if os.getenv("ACADEMY_"+f.upper())},
                               approved=os.getenv("ACADEMY_API_APPROVED")=="1")
     from . import router
@@ -54,8 +56,8 @@ def configurations():
             raise ValueError("Для удалённого API требуется HTTPS.")
         if not isinstance(c.get("model"),str) or not c["model"].strip():
             raise ValueError("Требуется идентификатор модели.")
-        if "key_env" in c and (not isinstance(c["key_env"],str) or not re.fullmatch("[A-Za-z_][A-Za-z0-9_]*",c["key_env"])):
-            raise ValueError("Проверьте имя переменной для ключа API.")
+        if "key_env" in c:
+            raise ValueError("Перенесите ключ из key_env в key_file.")
         adapters.configure(c)
         router.configure(c)
         if c.get("key_file") is not None and (not isinstance(c["key_file"],str) or not Path(c["key_file"]).is_absolute()):
@@ -65,6 +67,10 @@ def configurations():
         for field, upper in (("daily",100000000),("output",8192),("timeout",300),("interval",86400)):
             if field in c and (type(c[field]) is not int or not 1 <= c[field] <= upper):
                 raise ValueError(f"Проверьте ограничение {field} для {name}.")
+    ceilings = {profile["daily_usd_micro"] for profile in entries.values()
+                if profile["enabled"] and profile["metered_remote"]}
+    if len(ceilings) > 1:
+        raise ValueError("Единый дневной денежный лимит должен совпадать у всех разрешённых удалённых API.")
     return entries
 
 
@@ -109,7 +115,7 @@ def call(job):
     route, payload=adapters.encode(job["config"],job["messages"],job["output_limit"])
     body=json.dumps(payload).encode()
     headers = {"Content-Type": "application/json"}
-    key = job.get("api_key") or os.getenv(job["config"].get("key_env",""))
+    key = job.get("api_key")
     if key:
         headers["Authorization"] = "Bearer " + key
     request = urllib.request.Request(job["config"]["url"].rstrip("/") + route, data=body, headers=headers)
@@ -167,8 +173,6 @@ def invoke(job):
                 job["api_key"]=key
             except (OSError,ValueError):
                 raise RuntimeError("Файл ключа недоступен. Проверьте владельца и права 0400/0600.") from None
-        else:
-            allowed.add(job["config"].get("key_env",""))
     environment = {name:value for name,value in os.environ.items() if name in allowed}
     with subprocess.Popen([sys.executable,"-m","academy.providers"],stdin=subprocess.PIPE,
                           stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,text=True,env=environment) as worker:

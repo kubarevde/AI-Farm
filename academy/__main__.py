@@ -1,5 +1,8 @@
 """Локальная панель. Один экземпляр сервера владеет каталогом данных."""
 import argparse
+import base64
+import hmac
+import secrets
 from contextlib import closing
 import fcntl
 import json
@@ -31,6 +34,27 @@ WORKSPACE_POST={
 
 
 class Handler(BaseHTTPRequestHandler):
+    def parse_request(self):
+        if not super().parse_request():
+            return False
+        credential = self.server.panel_auth
+        if credential is None:
+            host = self.headers.get("Host", "").partition(":")[0].lower()
+            if host in ("localhost", "127.0.0.1"):
+                return True
+            self.send_error(403)
+            return False
+        if self.command == "GET" and self.path == "/health":
+            return True
+        provided = self.headers.get("Authorization", "").encode("latin-1")
+        if hmac.compare_digest(provided, credential):
+            return True
+        self.send_response(401)
+        self.send_header("WWW-Authenticate", 'Basic realm="AI Farm"')
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+        return False
+
     def write(self, status, data, content_type="application/json", attachment=None):
         if content_type == "application/json":
             data = json.dumps(data,ensure_ascii=False).encode()
@@ -192,6 +216,7 @@ def main():
     p.add_argument("--port",type=int,default=8765)
     p.add_argument("--data",default=os.getenv("ACADEMY_DATA","data"))
     args = p.parse_args()
+    os.umask(0o077)
     folder = Path(args.data)
     folder.mkdir(parents=True,exist_ok=True)
     with (folder/".server.lock").open("a") as lock:
@@ -201,6 +226,18 @@ def main():
             p.exit(1,"Другой экземпляр уже использует этот каталог данных.\n")
         service = Academy(folder)
         with ThreadingHTTPServer((args.host,args.port),Handler) as server:
+            server.panel_auth = None
+            if args.host not in ("localhost", "127.0.0.1"):
+                password_file = folder / ".panel-password"
+                if not password_file.exists():
+                    with password_file.open("x") as output:
+                        output.write(secrets.token_urlsafe(32))
+                if password_file.is_symlink() or password_file.stat().st_mode & 0o077:
+                    p.exit(1, "Требуется приватный файл .panel-password с правами 0600.\n")
+                password = password_file.read_bytes().strip()
+                if len(password) < 32 or len(password) > 256:
+                    p.exit(1, "Некорректный пароль панели.\n")
+                server.panel_auth = b"Basic " + base64.b64encode(b"operator:" + password)
             server.academy = service
             service.recover()
             print(f"AI Academy • http://{args.host}:{server.server_port}",flush=True)

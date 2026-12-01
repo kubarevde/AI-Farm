@@ -1,7 +1,7 @@
 services:
   academy:
     build: .
-    image: ai-academy:0.8.0
+    image: ai-academy:0.8.1
     ports:
       - "127.0.0.1:${ACADEMY_PORT:-8765}:8765"
     environment:
@@ -17,11 +17,13 @@ services:
       ACADEMY_DAILY_USD_MICRO: ${ACADEMY_DAILY_USD_MICRO:-}
       ACADEMY_INPUT_USD_MICRO_PER_MILLION: ${ACADEMY_INPUT_USD_MICRO_PER_MILLION:-}
       ACADEMY_OUTPUT_USD_MICRO_PER_MILLION: ${ACADEMY_OUTPUT_USD_MICRO_PER_MILLION:-}
-      ACADEMY_API_KEY: ${ACADEMY_API_KEY:-}
     volumes:
       - academy-data:/data
     restart: unless-stopped
     read_only: true
+    mem_limit: 512m
+    pids_limit: 128
+    cpus: 2
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
     healthcheck:
