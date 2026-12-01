@@ -40,7 +40,7 @@ def configure(config):
     if type(priority) is not int or not 0<=priority<=10000:
         raise ValueError("Приоритет профиля должен быть от 0 до 10000.")
     scenarios=config.setdefault("scenarios",["academy","factory"])
-    if not isinstance(scenarios,list) or any(s not in ("academy","factory","router") for s in scenarios):
+    if not isinstance(scenarios,list) or any(s not in ("academy","factory","router","selfdev","team","workspace") for s in scenarios):
         raise ValueError("Проверьте разрешённые сценарии профиля.")
 
 
@@ -212,7 +212,13 @@ def select(academy,db,task):
     if db.execute("SELECT paused FROM switches").fetchone()[0]:
         return "paused",None,[]
     data=router_context.parts(json.loads(task["data"]),task["strategy"])[part]
-    memory,skill,tool=router_context.select(db,task,data,expanded=reason=="extra_context")
+    opts=task if isinstance(task,dict) else {}
+    if "frozen_context" in opts:
+        memory,skill,tool=opts["frozen_context"]
+    elif opts.get("use_experience",True):
+        memory,skill,tool=router_context.select(db,task,data,expanded=reason=="extra_context")
+    else:
+        memory,skill,tool=[],None,None
     previous=rows[-1] if rows else None
     if reason=="extra_context" and [m["id"] for m in memory]==json.loads(previous["context"]):
         if not task["allow_switch"]:
@@ -227,7 +233,7 @@ def select(academy,db,task):
     input_data=data
     if tool:
         input_data=dict(data,tool_observations=[{"id":r["id"],"added":99,"removed":99} for r in data["records"]])
-    messages=providers.messages(task["role"],input_data,skill["method"] if skill else None,memory,correction,task["goal"])
+    messages=providers.messages(task["role"],input_data,skill["method"] if skill else None,memory,correction,task["goal"],handoff=opts.get("handoff"))
     size=len(json.dumps(messages,ensure_ascii=False).encode())
     used=totals(rows)
     now=academy.clock()
@@ -294,7 +300,7 @@ def select(academy,db,task):
         return "waiting",None,candidates
     target=min(eligible,key=lambda pair:pair[0])[1]
     plan=dict(model=target["model"],provider=target["provider"],capacity=target["capacity"],part=part,
-              reason=reason,position=len(rows),data=data,memory=memory,skill=skill,tool=tool,correction=correction)
+              reason=reason,position=len(rows),data=data,handoff=opts.get("handoff"),memory=memory,skill=skill,tool=tool,correction=correction)
     return "ready",plan,candidates
 
 

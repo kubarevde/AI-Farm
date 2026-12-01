@@ -17,3 +17,5 @@ __pycache__/
 *.part
 compose.override.yaml
 compose.override.yml
+
+.panel-password

@@ -3,11 +3,11 @@ from collections import Counter
 from . import schema3
 
 
-def migrate(db):
+def migrate(db, storage):
     version = db.execute("PRAGMA user_version").fetchone()[0]
-    if version > 5:
+    if version > 9:
         raise ValueError("База создана более новой версией AI Academy.")
-    if version == 5:
+    if version == 9:
         return
     if version < 2:
         migrate_v2(db)
@@ -16,8 +16,20 @@ def migrate(db):
     if version < 4:
         from . import factory
         factory.migrate(db)
-    from . import router
-    router.migrate(db)
+    if version < 5:
+        from . import router
+        router.migrate(db)
+    if version < 6:
+        from . import selfdev
+        selfdev.migrate(db)
+    if version < 7:
+        from . import teams
+        teams.migrate(db)
+    if version < 8:
+        from . import workspaces
+        workspaces.migrate(db)
+    from . import storage as storage_schema
+    storage_schema.migrate(db,storage)
 
 
 def migrate_v2(db):
@@ -44,6 +56,8 @@ def migrate_v2(db):
 def record_event(db, at, kind, detail):
     db.execute("INSERT INTO events(at,kind,detail) VALUES(?,?,?)",(at.isoformat(),kind,detail))
 
+
+RECENT_MEMORY_POLICY = "verified-recent/v1"
 
 def context_for(db, role, project):
     return [dict(r) for r in db.execute("""SELECT m.id,m.category,m.body,m.version,m.origin,m.checked_by,m.scope FROM memory m
