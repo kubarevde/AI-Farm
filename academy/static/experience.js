@@ -69,7 +69,7 @@ function homeExperience() {
   const providers=state.provider_manager.providers;
   const approvals=approvalData?Object.values(approvalData).reduce((sum,list)=>sum+list.length,0):null;
   const tasks=state.workspaces.filter(w=>["waiting","running"].includes(w.status));
-  const warnings=providers.filter(p=>p.enabled&&(p.blocked||["rate_limit","upstream_unavailable","catalog_invalid_or_unreachable"].includes(p.health)));
+  const warnings=providers.filter(p=>p.enabled&&(p.blocked||["rate_limit","upstream_unavailable","catalog_invalid_or_unreachable","catalog_partial","catalog_invalid_entries"].includes(p.health)));
   const usable=Object.entries(state.models).filter(([id,m])=>id!=="simulator"&&m.enabled).length;
   const tested=providers.reduce((sum,p)=>sum+p.tested,0);
   const opening=!providers.length&&!setup.finished;
@@ -157,7 +157,7 @@ function approvalPage() {
     const label=kind==="skills"?state.roles[x.label]?.name||x.label:x.label;
     return `<div class="list-line"><div><strong>${esc(title)} · ${esc(label)}</strong><p>${esc(why)}</p></div>${btn(action,"Открыть",x.id)}</div>`;
   })):[];
-  const warnings=state.provider_manager.providers.filter(p=>p.blocked||["rate_limit","upstream_unavailable","catalog_invalid_or_unreachable"].includes(p.health));
+  const warnings=state.provider_manager.providers.filter(p=>p.blocked||["rate_limit","upstream_unavailable","catalog_invalid_or_unreachable","catalog_partial","catalog_invalid_entries"].includes(p.health));
   const interrupted=[...state.workspaces,...state.teams].filter(x=>["stopped","failed","expired"].includes(x.status)).slice(0,10);
   return heading("Подтверждения","Открывайте каждое решение в его исходном контексте.")+panel(
     rows.join("")||empty(approvalData?"Ожидающих действий пока нет.":"Очередь загружается…"))+

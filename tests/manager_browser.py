@@ -20,6 +20,7 @@ KEY="browser-fixture-credential"
 def server(folder, curriculum=False, port=0):
     from academy import __main__, core
     gateway=Fixture(KEY)
+    gateway.models.insert(1,{"id":"invalid model id"})
     gateway.reply=lambda value: example() if "operations" in value else (
         {"ids":core.solve("planner",value["input"]),"method":"Сверить зависимости"} if "input" in value else {"value":"7","citation":1})
     if curriculum:
@@ -77,6 +78,7 @@ def verify():
                 page.get_by_role("button",name="Разрешить выбранные").click()
                 expect(model.get_by_text("Допущена",exact=False)).to_be_visible()
                 expect(page.locator("#pm-choices article")).to_have_count(25)
+                expect(page.locator("#record .notice").get_by_text("Пропущено записей: 1",exact=False)).to_be_visible()
                 assert KEY not in page.locator("#record").inner_text()
                 model.get_by_role("button",name="Подготовить диагностику").click()
                 page.get_by_role("button",name="Сохранить").click()
