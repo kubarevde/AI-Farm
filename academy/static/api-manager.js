@@ -2,6 +2,7 @@ const dmStates={unknown:"Не проверен",checking:"Проверяется
   authorization:"Ошибка авторизации",insufficient_quota:"Недостаточная квота",access_denied:"Доступ ограничен",
   rate_limit:"Ограничение частоты",upstream_unavailable:"Временная недоступность",unknown_outcome:"Исход неизвестен",
   response_model_mismatch:"Другая модель в ответе",invalid_response:"Несовместимый ответ",not_verified:"Генерация не проверена",
+  catalog_partial:"Каталог получен частично",catalog_invalid_entries:"В каталоге нет подходящих записей",
   catalog_invalid_or_unreachable:"Каталог недоступен или несовместим"};
 const dmKinds={unknown:"Неизвестно",text:"Текст",multimodal:"Мультимодальная",specialized:"Специализированная"};
 const dmScenarios={academy:"Академия",router:"Маршрутизатор",team:"Команды",workspace:"Рабочие пространства",
@@ -61,6 +62,7 @@ async function managerOpen(id){
   dmCurrent={row,catalog};
   dialog.querySelector("h2").textContent=row.label;
   const available=catalog.models;
+  const importNotice=catalog.events.find(e=>e.action==="catalog"&&e.code===row.health)?.detail;
   document.querySelector("#record").innerHTML=`<p>${esc(row.url)} · ${esc(row.enabled?dmStatus(row.blocked||row.health):"Отключён")}</p>
     <p>${row.has_key?"Ключ ••••••••":"Ключ отсутствует"}</p>
     ${btn("pm_edit","Настроить ограничения и ключ")}
@@ -73,6 +75,7 @@ async function managerOpen(id){
     ${catalog.diagnostics.length?`<details><summary>Сохранённые планы диагностики</summary><ul>${catalog.diagnostics.map(p=>
       `<li>${esc(p.mode)} · ${esc(state.models[p.model]?.label||p.model)} ${btn("pm_diag_open","Открыть план",p.id)}</li>`).join("")}</ul></details>`:""}
     <h3>Каталог</h3>
+    ${importNotice?`<p class="notice">${esc(importNotice)}</p>`:""}
     <p>Обнаружено ${row.detected} · разрешено ${row.allowed} · ответили в текущей ревизии ${row.tested}</p>
     ${available.length?`<div class="form-grid">${formField("Поиск по ID модели",'<input type="search" id="catalog-search">')}
     ${formField("Тип модели",`<select id="catalog-kind">${options({"":"Все типы",...dmKinds},"")}</select>`)}</div>`:""}

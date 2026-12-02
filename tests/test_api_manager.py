@@ -66,6 +66,35 @@ class ManagerTests(unittest.TestCase):
         self.assertFalse(path.exists())
         self.assertFalse(self.field(id)["has_key"])
 
+    def test_catalog_accepts_valid_rows_and_keeps_unseen_models_on_partial_reply(self):
+        fixture=Fixture(KEY)
+        with fixtures({"models.first.example":fixture}):
+            id=self.add()
+            manager.refresh(self.a,{"id":id})
+            self.allow(id,"fixture/chat-00")
+            self.allow(id,"fixture/chat-01")
+            model=fixture.models[0]
+            fixture.models=[model,{"id":"invalid id"},model|{"context_length":8000},
+                            {"id":"fixture/new-model"},None]
+            self.now+=timedelta(seconds=61)
+            result=manager.refresh(self.a,{"id":id})
+            self.assertEqual((result["status"],result["count"],result["skipped"]),("catalog_partial",1,4))
+            self.assertFalse(self.profile(id,"fixture/chat-00")["usable"])
+            self.assertTrue(self.profile(id,"fixture/chat-01")["usable"])
+            self.assertFalse(self.profile(id,"fixture/new-model")["allowed"])
+            message=manager.catalog(self.a,id)["events"][0]["detail"]
+            self.assertIn("Пропущено записей: 4",message)
+            self.assertNotIn("invalid id",message)
+            fixture.models=[{"id":"invalid id"}]
+            self.now+=timedelta(seconds=61)
+            self.assertEqual(manager.refresh(self.a,{"id":id})["status"],"catalog_invalid_entries")
+            self.assertTrue(self.profile(id,"fixture/chat-01")["allowed"])
+            fixture.models=[model]
+            self.now+=timedelta(seconds=121)
+            self.assertEqual(manager.refresh(self.a,{"id":id})["status"],"catalog_ready")
+            self.assertFalse(self.profile(id,"fixture/chat-00")["allowed"])
+            self.assertEqual(self.profile(id,"fixture/chat-01")["presence"],"missing")
+
     def test_two_catalogs_identity_duplicates_unknown_revisions_and_reconnect(self):
         first,second=Fixture(KEY),Fixture(KEY,20)
         first.models.append(first.models[0].copy())

@@ -270,6 +270,29 @@ def normalize(item):
     return name,meta
 
 
+def parse_catalog(response):
+    data = response.get("data") if isinstance(response, dict) else None
+    if not isinstance(data, list) or len(data) > MAX_MODELS:
+        raise Problem("Каталог не соответствует ограничениям.")
+    models, conflicts, occurrences = {}, set(), {}
+    invalid = 0
+    for raw in data:
+        try:
+            name, metadata = normalize(raw)
+        except Problem:
+            invalid += 1
+            continue
+        occurrences[name] = occurrences.get(name, 0) + 1
+        if name in conflicts:
+            continue
+        if name in models and models[name] != metadata:
+            conflicts.add(name)
+            del models[name]
+        else:
+            models[name] = metadata
+    return models, conflicts, invalid + sum(occurrences[name] for name in conflicts)
+
+
 def put_model(db,academy,id,name,meta,presence):
     alias="m_"+sha256((id+"\n"+name).encode()).hexdigest()[:28]
     prior=db.execute("SELECT * FROM api_models WHERE id=?",(alias,)).fetchone()
@@ -350,20 +373,15 @@ def refresh(academy,req):
                    ((now+timedelta(seconds=max(policy["catalog_interval"],25))).isoformat(),row["id"]))
     code="catalog_ready"
     delay=0
-    models={}
+    models,conflicts,skipped={},set(),0
     try:
         job={"model":"catalog","config":{"url":row["url"],"managed":row["id"],
              "key_file":str(provider_secrets.location(academy,row["key_ref"]))},
              "timeout":min(15,policy["timeout"]),"cancel":network_stop,"catalog":True}
         response=providers.invoke(job)
-        data=response.get("data") if isinstance(response,dict) else None
-        if not isinstance(data,list) or len(data)>MAX_MODELS:
-            raise Problem("Каталог не соответствует ограничениям.")
-        for raw in data:
-            name,meta=normalize(raw)
-            if name in models and models[name]!=meta:
-                raise Problem("Конфликт метаданных дубликата.")
-            models[name]=meta
+        models,conflicts,skipped=parse_catalog(response)
+        if skipped:
+            code="catalog_partial" if models else "catalog_invalid_entries"
     except providers.Unavailable as exc:
         code=STATUSES.get(exc.status,"http_error")
         delay=exc.delay if exc.status in (429,503) else 0
@@ -373,28 +391,33 @@ def refresh(academy,req):
         live=find(db,row["id"])
         if live["rev"]!=row["rev"]:
             return {"id":live["id"],"status":"stale_catalog","count":None}
-        failures=0 if code=="catalog_ready" else min(live["failures"]+1,8)
+        loaded=code in ("catalog_ready","catalog_partial")
+        failures=0 if loaded else min(live["failures"]+1,8)
         next_at=academy.clock()+timedelta(seconds=max(delay,min(86400,policy["catalog_interval"]*2**failures)))
         db.execute("UPDATE api_providers SET health=?,checked=?,next_refresh=?,failures=? WHERE id=?",
                    (code,academy.clock().isoformat(),next_at.isoformat(),failures,live["id"]))
-        if code=="catalog_ready":
+        if loaded:
             db.execute("INSERT INTO api_catalog_history(provider,at,inventory) VALUES(?,?,?)",
                        (live["id"],academy.clock().isoformat(),encode(models)))
             db.execute("""DELETE FROM api_catalog_history WHERE provider=? AND id NOT IN
                        (SELECT id FROM api_catalog_history WHERE provider=? ORDER BY id DESC LIMIT 16)""",(live["id"],live["id"]))
             for name,meta in models.items():
                 put_model(db,academy,live["id"],name,meta,"present")
-            for old in db.execute("SELECT id,external FROM api_models WHERE provider=? AND presence='present'",(live["id"],)).fetchall():
-                if old["external"] not in models:
-                    db.execute("UPDATE api_models SET presence='missing',allowed=0 WHERE id=?",(old["id"],))
-                    event(db,academy,live["id"],"catalog","model_missing",old["id"])
         elif code in BLOCKING:
             block(db,academy,live["id"],code)
         elif code in ("rate_limit","upstream_unavailable"):
             router.defer_provider(db,group,next_at)
             router.defer_provider(db,endpoint,next_at)
-        event(db,academy,live["id"],"catalog",code)
-    return {"id":row["id"],"status":code,"count":len(models) if code=="catalog_ready" else None}
+        if code == "catalog_ready" or conflicts:
+            for old in db.execute("SELECT id,external,presence FROM api_models WHERE provider=? AND presence!='missing'",
+                                  (live["id"],)).fetchall():
+                name=old["external"]
+                if name in conflicts or (code=="catalog_ready" and name not in models and old["presence"]=="present"):
+                    db.execute("UPDATE api_models SET presence='missing',allowed=0 WHERE id=?",(old["id"],))
+                    event(db,academy,live["id"],"catalog","model_conflict" if name in conflicts else "model_missing",old["id"])
+        detail=f"Пропущено записей: {skipped}. Конфликтующих ID: {len(conflicts)}." if skipped else None
+        event(db,academy,live["id"],"catalog",code,detail)
+    return {"id":row["id"],"status":code,"count":len(models) if loaded else None,"skipped":skipped}
 
 
 def models_edit(academy,req):
